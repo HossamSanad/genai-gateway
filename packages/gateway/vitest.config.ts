@@ -4,6 +4,8 @@ export default defineConfig({
   test: {
     include: ['test/**/*.test.ts'],
     environment: 'node',
+    // Starts (or finds) the real Redis used by the limit-store tests.
+    globalSetup: ['test/helpers/redis-global-setup.ts'],
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],

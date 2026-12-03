@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../../src/app.js';
 import { hashApiKey } from '../../src/auth/index.js';
 import { parseConfig, type GatewayConfig } from '../../src/config/index.js';
-import { buildDeps, type GatewayDeps } from '../../src/container.js';
+import { buildDeps, type BuildDepsOptions, type GatewayDeps } from '../../src/container.js';
 import { createLogger, PromMetrics } from '../../src/observability/index.js';
 import { ManualClock } from './clock.js';
 
@@ -102,6 +102,7 @@ export interface TestGateway {
 export function createTestGateway(
   config: GatewayConfig = testConfig(),
   customize?: (deps: GatewayDeps) => GatewayDeps,
+  options: Pick<BuildDepsOptions, 'tracer' | 'env'> = {},
 ): TestGateway {
   const rawLogs: string[] = [];
   const destination = new Writable({
@@ -118,6 +119,7 @@ export function createTestGateway(
     random: () => 0,
     metrics,
     logger: createLogger({ level: 'debug', destination }),
+    ...options,
   });
   const deps = customize ? customize(base) : base;
   const app = buildApp(deps);

@@ -160,6 +160,31 @@ describe('POST /v1/chat/completions (non-streaming)', () => {
       'x-gateway-attempts': '4',
     });
   });
+
+  it('settles the quota reservation to actual usage, and to 0 when the upstream fails', async () => {
+    gateway = createTestGateway();
+    await chat({ ...hello, max_tokens: 50 });
+    expect((await gateway.deps.quotaStore.check('demo', 1_000_000)).used).toBe(19);
+    await chat({ ...hello, model: 'broken' });
+    expect((await gateway.deps.quotaStore.check('demo', 1_000_000)).used).toBe(19);
+    await chat({ model: 'default', template: { id: 'nope' } });
+    expect((await gateway.deps.quotaStore.check('demo', 1_000_000)).used).toBe(19);
+  });
+
+  it('still answers when settling the quota fails', async () => {
+    gateway = createTestGateway(undefined, (deps) => ({
+      ...deps,
+      quotaStore: {
+        check: (tenantId, limit) => deps.quotaStore.check(tenantId, limit),
+        reserve: (tenantId, limit, tokens) => deps.quotaStore.reserve(tenantId, limit, tokens),
+        settle: () => Promise.reject(new Error('store went away')),
+      },
+    }));
+    expect((await chat(hello)).statusCode).toBe(200);
+    expect(gateway.logs.find((l) => l.msg === 'quota settlement failed')).toMatchObject({
+      level: 'warn',
+    });
+  });
 });
 
 describe('POST /v1/chat/completions (streaming)', () => {

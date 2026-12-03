@@ -50,7 +50,17 @@ describe('config', () => {
       host: '0.0.0.0',
       port: 8080,
       bodyLimitBytes: 1_048_576,
+      maxHeaderBytes: 16_384,
+      headersTimeoutMs: 10_000,
+      requestTimeoutMs: 30_000,
+      keepAliveTimeoutMs: 5_000,
+      socketIdleTimeoutMs: 120_000,
       shutdownGraceMs: 10_000,
+    });
+    expect(config.limits).toEqual({
+      store: 'memory',
+      onStoreError: { rateLimit: 'fail-open', quota: 'fail-open' },
+      quotaReserveCompletionTokens: 1024,
     });
     expect(config.resilience).toEqual({
       timeoutMs: 30_000,
@@ -165,6 +175,65 @@ templates:
     const raw = { ...rawTestConfig(), resilience: { backoffBaseMs: 500, backoffMaxMs: 100 } };
     expect(problemsOf(() => parseConfig(raw, {}))).toEqual([
       'resilience.backoffMaxMs: must be greater than or equal to backoffBaseMs',
+    ]);
+  });
+
+  it('validates the limits section', () => {
+    const redis = { ...rawTestConfig(), limits: { store: 'redis' } };
+    expect(problemsOf(() => parseConfig(redis, {}))).toEqual([
+      'limits.redis: is required when limits.store is "redis"',
+    ]);
+    const inlineUrl = {
+      ...rawTestConfig(),
+      limits: { store: 'redis', redis: { urlEnv: 'redis://:password@redis:6379' } },
+    };
+    expect(problemsOf(() => parseConfig(inlineUrl, {}))[0]).toMatch(
+      /^limits\.redis\.urlEnv: must be an environment variable name/,
+    );
+    const config = parseConfig(
+      {
+        ...rawTestConfig(),
+        limits: {
+          store: 'redis',
+          redis: { urlEnv: 'REDIS_URL' },
+          onStoreError: { quota: 'fail-closed' },
+        },
+      },
+      {},
+    );
+    expect(config.limits).toEqual({
+      store: 'redis',
+      redis: {
+        urlEnv: 'REDIS_URL',
+        keyPrefix: 'genai-gateway:',
+        connectTimeoutMs: 2_000,
+        commandTimeoutMs: 100,
+      },
+      onStoreError: { rateLimit: 'fail-open', quota: 'fail-closed' },
+      quotaReserveCompletionTokens: 1024,
+    });
+    const badPolicy = { ...rawTestConfig(), limits: { onStoreError: { rateLimit: 'ignore' } } };
+    expect(problemsOf(() => parseConfig(badPolicy, {}))[0]).toMatch(
+      /^limits\.onStoreError\.rateLimit:/,
+    );
+  });
+
+  it('keeps server timeouts and ports consistent', () => {
+    const raw = {
+      ...rawTestConfig(),
+      server: {
+        port: 8080,
+        adminPort: 8080,
+        headersTimeoutMs: 5_000,
+        requestTimeoutMs: 1_000,
+        socketIdleTimeoutMs: 1_000,
+      },
+      resilience: { timeoutMs: 1_000 },
+    };
+    expect(problemsOf(() => parseConfig(raw, {}))).toEqual([
+      'server.headersTimeoutMs: must be less than or equal to requestTimeoutMs',
+      'server.adminPort: must differ from server.port',
+      'server.socketIdleTimeoutMs: must be greater than resilience.timeoutMs',
     ]);
   });
 

@@ -42,7 +42,7 @@ describe('operational routes', () => {
     expect(health.json()).toEqual({ status: 'ok' });
     const ready = await gateway.app.inject({ url: '/readyz' });
     expect(ready.statusCode).toBe(200);
-    expect(ready.json()).toEqual({ status: 'ready' });
+    expect(ready.json()).toEqual({ status: 'ready', checks: {} });
   });
 
   it('reports not ready while draining, but stays live', async () => {
@@ -50,7 +50,7 @@ describe('operational routes', () => {
     gateway.deps.readiness.startDraining();
     const ready = await gateway.app.inject({ url: '/readyz' });
     expect(ready.statusCode).toBe(503);
-    expect(ready.json()).toEqual({ status: 'shutting_down' });
+    expect(ready.json()).toEqual({ status: 'shutting_down', checks: {} });
     expect((await gateway.app.inject({ url: '/healthz' })).statusCode).toBe(200);
   });
 

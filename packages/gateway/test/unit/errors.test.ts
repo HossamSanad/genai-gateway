@@ -26,6 +26,7 @@ describe('error codes', () => {
       upstream_error: 502,
       upstream_unavailable: 503,
       upstream_timeout: 504,
+      limits_unavailable: 503,
       internal_error: 500,
     });
   });

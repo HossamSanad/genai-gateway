@@ -1,4 +1,4 @@
-import { buildApp } from './app.js';
+import { buildAdminApp, buildApp } from './app.js';
 import { ConfigError, DEFAULT_CONFIG_PATH, loadConfig } from './config/index.js';
 import { buildDeps } from './container.js';
 import { createLogger } from './observability/index.js';
@@ -18,9 +18,14 @@ async function main(): Promise<void> {
     throw error;
   }
 
+  await deps.start();
+  const { host, port, adminPort, adminHost, shutdownGraceMs } = deps.config.server;
   const app = buildApp(deps);
-  const { host, port, shutdownGraceMs } = deps.config.server;
+  const admin = adminPort === undefined ? undefined : buildAdminApp(deps);
   await app.listen({ host, port });
+  if (admin && adminPort !== undefined) {
+    await admin.listen({ host: adminHost ?? host, port: adminPort });
+  }
 
   let shuttingDown = false;
   const shutdown = (signal: NodeJS.Signals): void => {
@@ -36,7 +41,14 @@ async function main(): Promise<void> {
     forceExit.unref();
 
     // close() stops accepting connections and resolves once in-flight requests have finished.
-    app.close().then(
+    // The admin listener closes last so probes keep seeing "shutting_down" while traffic drains;
+    // then the limit store connection closes and buffered spans are flushed.
+    const close = async (): Promise<void> => {
+      await app.close();
+      await admin?.close();
+      await deps.close();
+    };
+    close().then(
       () => {
         logger.info('shutdown complete');
         process.exit(0);

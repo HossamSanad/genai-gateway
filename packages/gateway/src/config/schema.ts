@@ -31,7 +31,28 @@ const upstreamErrorKind = z.enum(['timeout', 'network', 'rate_limited', 'server'
 const serverSchema = z.strictObject({
   host: z.string().min(1).default('0.0.0.0'),
   port: int(0, 65535).default(8080),
+  /**
+   * If set, `/healthz`, `/readyz` and `/metrics` are served only on this port (bound to
+   * `adminHost`), so they can be kept off the public listener.
+   */
+  adminPort: int(0, 65535).optional(),
+  /** Interface for `adminPort`; defaults to `host`. */
+  adminHost: z.string().min(1).optional(),
   bodyLimitBytes: int(1024).default(1_048_576),
+  /** Maximum size of the request line plus headers (Node's `maxHeaderSize`). */
+  maxHeaderBytes: int(1024, 1_048_576).default(16_384),
+  /** Time allowed to receive the request headers (slowloris protection). */
+  headersTimeoutMs: int(1).default(10_000),
+  /** Time allowed to receive the whole request, headers and body (slow-body protection). */
+  requestTimeoutMs: int(1).default(30_000),
+  /** Idle keep-alive connections are closed after this long. */
+  keepAliveTimeoutMs: int(1).default(5_000),
+  /**
+   * A socket with no bytes moving in either direction for this long is destroyed. Catches clients
+   * that stop reading a response. Must exceed the longest silence a healthy request can have
+   * (e.g. waiting for a non-streamed upstream reply).
+   */
+  socketIdleTimeoutMs: int(1).default(120_000),
   shutdownGraceMs: int(0).default(10_000),
 });
 
@@ -128,6 +149,35 @@ const tenantSchema = z.strictObject({
     .prefault({}),
 });
 
+const storeErrorPolicy = z.enum(['fail-open', 'fail-closed']);
+
+const limitsSchema = z.strictObject({
+  /** `memory` is per replica; `redis` shares limits across every replica. */
+  store: z.enum(['memory', 'redis']).default('memory'),
+  redis: z
+    .strictObject({
+      /** Name of the environment variable holding the Redis URL (it may contain a password). */
+      urlEnv: envVarName,
+      keyPrefix: z.string().max(64).default('genai-gateway:'),
+      connectTimeoutMs: int(1).default(2_000),
+      /** Upper bound on one limiter round trip; a slow Redis must not stall requests. */
+      commandTimeoutMs: int(1).default(100),
+    })
+    .optional(),
+  /** What a request gets when the limit store fails or times out. */
+  onStoreError: z
+    .strictObject({
+      rateLimit: storeErrorPolicy.default('fail-open'),
+      quota: storeErrorPolicy.default('fail-open'),
+    })
+    .prefault({}),
+  /**
+   * Completion tokens reserved against the quota when a request sets no `max_tokens`; the
+   * reservation is replaced by actual usage when the request ends.
+   */
+  quotaReserveCompletionTokens: int(0).default(1_024),
+});
+
 function findDuplicates(values: readonly string[]): string[] {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
@@ -149,8 +199,43 @@ export const gatewayConfigSchema = z
       .strictObject({ rules: z.array(contentFilterRuleSchema).default([]) })
       .prefault({}),
     tenants: z.array(tenantSchema).min(1),
+    limits: limitsSchema.prefault({}),
   })
   .superRefine((config, ctx) => {
+    if (config.limits.store === 'redis' && !config.limits.redis) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['limits', 'redis'],
+        message: 'is required when limits.store is "redis"',
+      });
+    }
+    const { server } = config;
+    // Node rejects a headers timeout longer than the request timeout.
+    if (server.headersTimeoutMs > server.requestTimeoutMs) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['server', 'headersTimeoutMs'],
+        message: 'must be less than or equal to requestTimeoutMs',
+      });
+    }
+    if (
+      server.adminPort !== undefined &&
+      server.adminPort !== 0 &&
+      server.adminPort === server.port
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['server', 'adminPort'],
+        message: 'must differ from server.port',
+      });
+    }
+    if (server.socketIdleTimeoutMs <= config.resilience.timeoutMs) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['server', 'socketIdleTimeoutMs'],
+        message: 'must be greater than resilience.timeoutMs',
+      });
+    }
     const unique = (path: string, values: readonly string[]): void => {
       for (const duplicate of findDuplicates(values)) {
         ctx.addIssue({ code: 'custom', path: [path], message: `duplicate id "${duplicate}"` });
@@ -243,3 +328,6 @@ export type ResilienceConfig = GatewayConfig['resilience'];
 export type TemplateConfig = GatewayConfig['templates'][number];
 export type ContentFilterRule = GatewayConfig['contentFilter']['rules'][number];
 export type TenantConfig = GatewayConfig['tenants'][number];
+export type LimitsConfig = GatewayConfig['limits'];
+export type RedisLimitsConfig = NonNullable<LimitsConfig['redis']>;
+export type StoreErrorPolicy = z.infer<typeof storeErrorPolicy>;

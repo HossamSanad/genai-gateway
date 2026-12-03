@@ -1,9 +1,11 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { GatewayDeps } from '../container.js';
-import type { ChatChunk, Tenant, Usage } from '../domain/index.js';
+import { makeUsage, type ChatChunk, type Tenant, type Usage } from '../domain/index.js';
 import { GatewayError } from '../errors.js';
+import type { QuotaReservation } from '../limits/index.js';
 import type { PipelineContext } from '../pipeline/index.js';
+import { estimatePromptTokens, estimateTokens } from '../providers/index.js';
 import type { RouteMetadata } from '../routing/index.js';
 import { ClientDisconnectedError, toGatewayError } from './error-handler.js';
 import {
@@ -13,6 +15,7 @@ import {
   toChatCompletion,
   toChatRequest,
   toChunk,
+  type ChatCompletionRequest,
   type CompletionIdentity,
 } from './openai-format.js';
 import { requestContext, type RequestContext } from './request-context.js';
@@ -49,17 +52,36 @@ function authorizeModel(deps: GatewayDeps, tenant: Tenant, alias: string): void 
   throw new GatewayError('model_not_found', `Model "${alias}" does not exist.`);
 }
 
-async function enforceLimits(
-  deps: GatewayDeps,
-  tenant: Tenant,
-  reply: FastifyReply,
-): Promise<void> {
+/**
+ * Upper-bound estimate of the request's size, reserved against the quota at admission: prompt
+ * tokens of the request (templates expanded from config) plus `max_tokens`, or the configured
+ * default reservation when the client sets none.
+ */
+function estimateRequestTokens(deps: GatewayDeps, body: ChatCompletionRequest): number {
+  let prompt = 0;
+  if (body.messages) {
+    prompt = estimatePromptTokens(body.messages);
+  } else if (body.template) {
+    const { id, variables } = body.template;
+    const messages = deps.config.templates.find((t) => t.id === id)?.messages ?? [];
+    prompt =
+      estimatePromptTokens(messages) +
+      Object.values(variables).reduce((sum, value) => sum + estimateTokens(value), 0);
+  }
+  return prompt + (body.max_tokens ?? deps.config.limits.quotaReserveCompletionTokens);
+}
+
+async function enforceLimits(exchange: Exchange, estimatedTokens: number): Promise<void> {
+  const { deps, tenant, reply } = exchange;
   const rate = await deps.rateLimiter.consume(tenant.id, tenant.rateLimit.requestsPerMinute);
-  void reply.headers({
-    'x-ratelimit-limit': String(rate.limit),
-    'x-ratelimit-remaining': String(rate.remaining),
-    'x-ratelimit-reset': String(Math.ceil(rate.resetMs / 1000)),
-  });
+  // Admitted without a store (fail-open): there are no real numbers to report.
+  if (!rate.degraded) {
+    void reply.headers({
+      'x-ratelimit-limit': String(rate.limit),
+      'x-ratelimit-remaining': String(rate.remaining),
+      'x-ratelimit-reset': String(Math.ceil(rate.resetMs / 1000)),
+    });
+  }
   if (!rate.allowed) {
     deps.metrics.countRateLimited({ tenant: tenant.id, reason: 'rate_limit' });
     throw new GatewayError('rate_limit_exceeded', 'Rate limit exceeded. Retry later.', {
@@ -67,7 +89,11 @@ async function enforceLimits(
     });
   }
 
-  const quota = await deps.quotaStore.check(tenant.id, tenant.quota.tokensPerDay);
+  const quota = await deps.quotaStore.reserve(
+    tenant.id,
+    tenant.quota.tokensPerDay,
+    estimatedTokens,
+  );
   if (!quota.allowed) {
     deps.metrics.countRateLimited({ tenant: tenant.id, reason: 'quota' });
     const retryAfter = Math.max(1, Math.ceil((quota.resetAt - deps.clock.now()) / 1000));
@@ -75,6 +101,7 @@ async function enforceLimits(
       headers: { 'retry-after': String(retryAfter) },
     });
   }
+  exchange.quota.reservation = quota.reservation;
 }
 
 function setRoutingHeaders(reply: FastifyReply, meta: RouteMetadata): void {
@@ -99,6 +126,18 @@ function abortOnDisconnect(request: FastifyRequest, reply: FastifyReply): AbortS
   return controller.signal;
 }
 
+/** A request's quota reservation and what is known about its usage, until it is settled. */
+interface QuotaAccount {
+  reservation?: QuotaReservation;
+  /** Set once the request has been handed to the router: from then on the upstream may bill. */
+  upstreamCalled: boolean;
+  /** Estimated prompt tokens of the request as sent upstream. */
+  promptTokens: number;
+  /** Estimated tokens of the completion content received so far (streaming). */
+  streamedTokens: number;
+  settled: boolean;
+}
+
 /** Everything one chat-completion exchange needs, threaded through the steps below. */
 interface Exchange {
   deps: GatewayDeps;
@@ -108,6 +147,12 @@ interface Exchange {
   ctx: RequestContext;
   /** Metric labels, filled in as they become known. */
   labels: { tenant: string; model: string; provider: string };
+  quota: QuotaAccount;
+  /** The response is an SSE stream, which settles the quota itself when it ends. */
+  streaming: boolean;
+  streamStarted: boolean;
+  /** Resolves `ctx.accounted`: called once the quota is settled and usage recorded. */
+  accounted: () => void;
 }
 
 export function chatCompletionsRoute(deps: GatewayDeps) {
@@ -116,6 +161,10 @@ export function chatCompletionsRoute(deps: GatewayDeps) {
       const tenant = request.tenant;
       if (!tenant) throw new GatewayError('invalid_api_key', 'Missing or invalid API key.');
       const ctx = requestContext(request);
+      let accounted = (): void => undefined;
+      ctx.accounted = new Promise<void>((resolve) => {
+        accounted = resolve;
+      });
       const exchange: Exchange = {
         deps,
         request,
@@ -123,16 +172,25 @@ export function chatCompletionsRoute(deps: GatewayDeps) {
         tenant,
         ctx,
         labels: { tenant: tenant.id, model: UNKNOWN, provider: UNKNOWN },
+        quota: { upstreamCalled: false, promptTokens: 0, streamedTokens: 0, settled: false },
+        streaming: false,
+        streamStarted: false,
+        accounted,
       };
       try {
-        return await deps.tracer.withActiveSpan(ctx.span, () => handle(exchange));
+        const result = await deps.tracer.withActiveSpan(ctx.span, () => handle(exchange));
+        if (!exchange.streaming) await settleQuota(exchange, false);
+        return result;
       } catch (error) {
-        const outcome =
-          error instanceof ClientDisconnectedError
-            ? CLIENT_DISCONNECTED
-            : toGatewayError(error, deps.config.server.bodyLimitBytes).code;
+        const disconnected = error instanceof ClientDisconnectedError;
+        await settleQuota(exchange, disconnected);
+        const outcome = disconnected
+          ? CLIENT_DISCONNECTED
+          : toGatewayError(error, deps.config.server.bodyLimitBytes).code;
         deps.metrics.countChatRequest({ ...exchange.labels, outcome });
         throw error;
+      } finally {
+        if (!exchange.streaming) exchange.accounted();
       }
     });
     done();
@@ -145,7 +203,7 @@ async function handle(exchange: Exchange): Promise<unknown> {
   const alias = body.model;
   authorizeModel(deps, tenant, alias);
   ctx.model = labels.model = alias;
-  await enforceLimits(deps, tenant, reply);
+  await enforceLimits(exchange, estimateRequestTokens(deps, body));
 
   const { request: chatRequest, template } = toChatRequest(body);
   const pipelineCtx: PipelineContext = {
@@ -155,6 +213,8 @@ async function handle(exchange: Exchange): Promise<unknown> {
     ...(template ? { template } : {}),
   };
   const prepared = await deps.pipeline.processRequest(chatRequest, pipelineCtx);
+  exchange.quota.promptTokens = estimatePromptTokens(prepared.messages);
+  exchange.quota.upstreamCalled = true;
   const callCtx = { signal: abortOnDisconnect(request, reply), requestId: request.id };
   const identity: CompletionIdentity = {
     id: `chatcmpl-${request.id}`,
@@ -166,12 +226,18 @@ async function handle(exchange: Exchange): Promise<unknown> {
     const routed = await deps.router.chatStream(alias, prepared, callCtx);
     setRoutingHeaders(reply, routed);
     ctx.provider = labels.provider = routed.providerId;
+    ctx.upstreamModel = routed.upstreamModel;
     deps.metrics.observeTimeToFirstToken(
       { model: alias, provider: routed.providerId },
       (deps.clock.now() - ctx.startedAt) / 1000,
     );
     const chunks = deps.pipeline.processStream(routed.result, pipelineCtx);
     const events = streamEvents(exchange, identity, chunks, callCtx.signal);
+    exchange.streaming = true;
+    // If the client leaves before the stream's first read, the stream body never runs.
+    reply.raw.once('close', () => {
+      if (!exchange.streamStarted) void settleQuota(exchange, true).finally(exchange.accounted);
+    });
     return reply
       .header('content-type', 'text/event-stream; charset=utf-8')
       .header('cache-control', 'no-cache')
@@ -182,17 +248,43 @@ async function handle(exchange: Exchange): Promise<unknown> {
   const routed = await deps.router.chat(alias, prepared, callCtx);
   setRoutingHeaders(reply, routed);
   ctx.provider = labels.provider = routed.providerId;
+  ctx.upstreamModel = routed.upstreamModel;
+  // Recorded before the output stage: a response blocked by the output filter was still billed.
+  recordUsage(exchange, routed.result.usage);
   const response = await deps.pipeline.processResponse(routed.result, pipelineCtx);
-  await recordUsage(exchange, response.usage);
+  ctx.finishReason = response.finishReason;
   deps.metrics.countChatRequest({ ...labels, outcome: 'success' });
   return toChatCompletion(identity, response);
 }
 
-/** Charges the quota with actual usage and emits token metrics. */
-async function recordUsage({ deps, tenant, ctx, labels }: Exchange, usage: Usage): Promise<void> {
+function recordUsage({ deps, ctx, labels }: Exchange, usage: Usage, estimated = false): void {
   ctx.usage = usage;
+  if (estimated) ctx.usageEstimated = true;
   deps.metrics.countTokens(labels, usage);
-  await deps.quotaStore.charge(tenant.id, usage.totalTokens);
+}
+
+/**
+ * Replaces the request's quota reservation with what the request actually cost, exactly once:
+ *
+ * - The provider reported usage: charge it.
+ * - It did not, but the upstream was called and either content was produced or the client went
+ *   away (cutting the call short): charge the estimated prompt plus the content received so far.
+ *   Without this, disconnecting just before the final chunk would make every stream free.
+ * - Otherwise (rejected before the upstream, or the upstream failed without output): charge 0.
+ */
+async function settleQuota(exchange: Exchange, clientGone: boolean): Promise<void> {
+  const { deps, ctx, quota } = exchange;
+  if (quota.settled || !quota.reservation) return;
+  quota.settled = true;
+  if (!ctx.usage && quota.upstreamCalled && (clientGone || quota.streamedTokens > 0)) {
+    recordUsage(exchange, makeUsage(quota.promptTokens, quota.streamedTokens), true);
+  }
+  try {
+    await deps.quotaStore.settle(quota.reservation, ctx.usage?.totalTokens ?? 0);
+  } catch (error) {
+    // The response is already decided; a failed settlement must not change or mask it.
+    exchange.request.log.warn({ err: error }, 'quota settlement failed');
+  }
 }
 
 /**
@@ -205,7 +297,9 @@ async function* streamEvents(
   chunks: AsyncIterable<ChatChunk>,
   clientSignal: AbortSignal,
 ): AsyncGenerator<string> {
-  const { deps, request, labels } = exchange;
+  const { deps, request, labels, ctx, quota } = exchange;
+  exchange.streamStarted = true;
+  deps.metrics.adjustActiveStreams(1);
   const state = { counted: false };
   const countOutcome = (outcome: string): void => {
     if (state.counted) return;
@@ -219,10 +313,13 @@ async function* streamEvents(
       const role = first ? ({ role: 'assistant' } as const) : {};
       first = false;
       if (chunk.type === 'delta') {
+        quota.streamedTokens += estimateTokens(chunk.content);
         yield sseEvent(toChunk(identity, { ...role, content: chunk.content }));
         continue;
       }
-      await recordUsage(exchange, chunk.usage);
+      ctx.finishReason = chunk.finishReason;
+      recordUsage(exchange, chunk.usage);
+      await settleQuota(exchange, false);
       countOutcome('success');
       yield sseEvent(toChunk(identity, role, chunk));
       yield SSE_DONE;
@@ -232,6 +329,7 @@ async function* streamEvents(
   } catch (error) {
     if (clientSignal.aborted) return;
     const gatewayError = toGatewayError(error, deps.config.server.bodyLimitBytes);
+    ctx.error = gatewayError;
     countOutcome(gatewayError.code);
     const cause = gatewayError.cause;
     request.log.warn(
@@ -244,10 +342,14 @@ async function* streamEvents(
     );
     yield sseEvent(gatewayError.toEnvelope(request.id));
   } finally {
+    deps.metrics.adjustActiveStreams(-1);
     // Reached without an outcome only when the client went away (abort or stream destroyed).
-    if (!state.counted) {
+    const clientGone = !state.counted;
+    if (clientGone) {
       countOutcome(CLIENT_DISCONNECTED);
       request.log.info('client disconnected during stream');
     }
+    await settleQuota(exchange, clientGone);
+    exchange.accounted();
   }
 }

@@ -66,6 +66,7 @@ export function registerErrorHandling(app: FastifyInstance, deps: GatewayDeps): 
     }
 
     const gatewayError = toGatewayError(error, deps.config.server.bodyLimitBytes);
+    if (request.gateway) request.gateway.error = gatewayError;
     const status = gatewayError.status;
     // `cause` holds the internal detail (original error or upstream failure summaries); it is
     // logged, never sent.

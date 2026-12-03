@@ -10,6 +10,8 @@ export interface RateLimitDecision {
   resetMs: number;
   /** Milliseconds until the next request would be allowed; 0 when allowed. */
   retryAfterMs: number;
+  /** Set when the limit store failed and the request was admitted by the fail-open policy. */
+  degraded?: boolean;
 }
 
 /** Asynchronous so a shared (e.g. Redis-backed) implementation can replace the in-memory one. */
