@@ -218,6 +218,38 @@ describe('ModelRouter.chat', () => {
     expect(b.calls).toHaveLength(0);
   });
 
+  it.each(['auth', 'not_found'] as const)(
+    'does not retry a target-specific %s error but falls back to the next target',
+    async (kind) => {
+      const a = new FakeProvider('a', [fail(kind)]);
+      const b = new FakeProvider('b', [ok]);
+      const { breaker, events } = recordingBreaker(() => true);
+      const { router, metrics } = setup([a, b], twoTargets, { breaker });
+      const routed = await router.chat('chat', req, ctx());
+      expect(routed).toMatchObject({ providerId: 'b', attempts: 2 });
+      expect(a.calls).toHaveLength(1);
+      // A target whose credential or model is rejected is unhealthy for every request.
+      expect(events).toEqual(['failure:a', 'success:b']);
+      expect(await attemptsMetric(metrics, 'a', kind)).toBe(1);
+    },
+  );
+
+  it('falls back past a target-specific error but still stops at a client error', async () => {
+    const providers = [
+      new FakeProvider('a', [fail('auth')]),
+      new FakeProvider('b', [fail('client')]),
+      new FakeProvider('c', [ok]),
+    ];
+    const { router } = setup(
+      providers,
+      providers.map((p) => [p.id, 'm']),
+    );
+    const error = await rejection(router.chat('chat', req, ctx()));
+    expect(error.code).toBe('upstream_error');
+    expect(error.headers['x-gateway-attempts']).toBe('2');
+    expect(providers[2]?.calls).toHaveLength(0);
+  });
+
   it.each([
     [['timeout', 'timeout'], 'upstream_timeout'],
     [['network', 'network'], 'upstream_unavailable'],
@@ -466,6 +498,29 @@ describe('ModelRouter with the real circuit breaker', () => {
   });
 });
 
+describe('ModelRouter with the real circuit breaker: misconfigured targets', () => {
+  it('opens the circuit of a target that keeps rejecting the credential, then probes it', async () => {
+    const a = new FakeProvider('a', [fail('auth'), fail('auth'), ok]);
+    const b = new FakeProvider('b', [ok]);
+    const { router, clock, metrics } = setup([a, b], twoTargets, {
+      resilience: { circuit: { failureThreshold: 2, cooldownMs: 1000 } },
+    });
+    await router.chat('chat', req, ctx());
+    await router.chat('chat', req, ctx());
+    expect(await metricValue(metrics, 'gateway_circuit_state', { provider: 'a' })).toBe(2);
+    // While open, requests go straight to the fallback without calling the rejected target.
+    await expect(router.chat('chat', req, ctx())).resolves.toMatchObject({
+      providerId: 'b',
+      attempts: 1,
+    });
+    expect(a.calls).toHaveLength(2);
+    // Once the credential is fixed, the half-open probe closes the circuit again.
+    clock.advance(1000);
+    await expect(router.chat('chat', req, ctx())).resolves.toMatchObject({ providerId: 'a' });
+    expect(await metricValue(metrics, 'gateway_circuit_state', { provider: 'a' })).toBe(0);
+  });
+});
+
 describe('ModelRouter.chatStream', () => {
   async function drain(stream: AsyncIterable<ChatChunk>): Promise<ChatChunk[]> {
     const chunks: ChatChunk[] = [];
@@ -491,6 +546,15 @@ describe('ModelRouter.chatStream', () => {
     const { router } = setup([a, b], twoTargets);
     const routed = await router.chatStream('chat', req, ctx());
     expect(routed).toMatchObject({ providerId: 'b', attempts: 4 });
+  });
+
+  it('falls back on a target-specific error before the first chunk', async () => {
+    const a = new FakeProvider('a', [fail('not_found')]);
+    const b = new FakeProvider('b', [ok]);
+    const { router } = setup([a, b], twoTargets);
+    const routed = await router.chatStream('chat', req, ctx());
+    expect(routed).toMatchObject({ providerId: 'b', attempts: 2 });
+    expect(a.calls).toHaveLength(1);
   });
 
   it('rejects with the mapped error when every target fails before the first chunk', async () => {

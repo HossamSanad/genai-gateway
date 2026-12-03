@@ -76,9 +76,9 @@ const STREAM_ERROR_KINDS: Record<string, UpstreamErrorKind> = {
   rate_limit_error: 'rate_limited',
   timeout_error: 'timeout',
   invalid_request_error: 'client',
-  authentication_error: 'client',
-  permission_error: 'client',
-  not_found_error: 'client',
+  authentication_error: 'auth',
+  permission_error: 'auth',
+  not_found_error: 'not_found',
   request_too_large: 'client',
 };
 

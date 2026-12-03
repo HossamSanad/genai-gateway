@@ -67,14 +67,22 @@ describe('GatewayError', () => {
 
 describe('UpstreamError', () => {
   it.each([
-    ['timeout', true],
-    ['network', true],
-    ['rate_limited', true],
-    ['server', true],
-    ['client', false],
-  ] as const)('kind %s retryable=%s', (kind, retryable) => {
-    expect(new UpstreamError(kind, 'x').retryable).toBe(retryable);
-  });
+    ['timeout', true, true, true],
+    ['network', true, true, true],
+    ['rate_limited', true, true, true],
+    ['server', true, true, true],
+    ['auth', false, true, true],
+    ['not_found', false, true, true],
+    ['client', false, false, false],
+  ] as const)(
+    'kind %s: retryable=%s, fallbackEligible=%s, countsAgainstTarget=%s',
+    (kind, retryable, fallbackEligible, countsAgainstTarget) => {
+      const error = new UpstreamError(kind, 'x');
+      expect(error.retryable).toBe(retryable);
+      expect(error.fallbackEligible).toBe(fallbackEligible);
+      expect(error.countsAgainstTarget).toBe(countsAgainstTarget);
+    },
+  );
 
   it('keeps status and retry-after', () => {
     const error = new UpstreamError('rate_limited', 'x', { status: 429, retryAfterMs: 2000 });
@@ -88,8 +96,11 @@ describe('UpstreamError', () => {
     [500, 'server'],
     [503, 'server'],
     [400, 'client'],
-    [401, 'client'],
-    [404, 'client'],
+    [401, 'auth'],
+    [403, 'auth'],
+    [404, 'not_found'],
+    [409, 'client'],
+    [422, 'client'],
   ] as const)('status %i maps to %s', (status, kind) => {
     expect(upstreamKindForStatus(status)).toBe(kind);
   });

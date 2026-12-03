@@ -191,8 +191,10 @@ describe('OpenAiCompatibleProvider.chat', () => {
 
   it.each([
     [400, 'client'],
-    [401, 'client'],
-    [404, 'client'],
+    [401, 'auth'],
+    [403, 'auth'],
+    [404, 'not_found'],
+    [422, 'client'],
     [408, 'timeout'],
     [429, 'rate_limited'],
     [500, 'server'],

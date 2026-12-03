@@ -182,8 +182,8 @@ export class ModelRouter implements Router {
 
   /**
    * Tries the alias' targets in order and returns the first success. A target is retried while
-   * its failures are retryable, then the next target is tried; a `client` failure stops
-   * everything because it would fail everywhere.
+   * its failures are retryable, then the next target is tried unless the failure is not
+   * fallback-eligible (a `client` error would fail everywhere).
    */
   private async route<T>(
     alias: string,
@@ -228,7 +228,7 @@ export class ModelRouter implements Router {
         }
         if (!(error instanceof UpstreamError)) throw error;
         failures.push(targetFailure(provider.id, target.model, error));
-        if (!error.retryable) break;
+        if (!error.fallbackEligible) break;
       }
     }
     throw exhausted(failures, counter.attempts);
@@ -311,7 +311,9 @@ export class ModelRouter implements Router {
   /**
    * Reports an attempt's outcome. Client aborts, bugs and `client` errors are no verdict on the
    * target's health: they neither count towards opening the circuit nor close it, they only
-   * free a half-open probe slot.
+   * free a half-open probe slot. `auth` and `not_found` do count: a target with a rejected
+   * credential or an unknown model fails every request, so its circuit should open and stop
+   * sending it traffic until a probe succeeds.
    */
   private settle(attempt: Attempt, outcome: AttemptOutcome): void {
     if (outcome === 'no_verdict') {
@@ -324,8 +326,8 @@ export class ModelRouter implements Router {
       this.options.metrics.countUpstreamAttempt({ provider, outcome: 'success' });
       return;
     }
-    if (outcome.kind === 'client') attempt.permit.release();
-    else attempt.permit.failure();
+    if (outcome.countsAgainstTarget) attempt.permit.failure();
+    else attempt.permit.release();
     this.options.metrics.countUpstreamAttempt({ provider, outcome: outcome.kind });
   }
 

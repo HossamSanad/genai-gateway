@@ -252,12 +252,33 @@ interface CallContext {
   unknown events are skipped); prompt tokens are `input_tokens` plus cache-write and cache-read
   tokens from `message_start`, completion tokens the cumulative `output_tokens` from
   `message_delta`. An `error` event mid-stream maps by its type (`overloaded_error`/`api_error` →
-  `server`, `rate_limit_error` → `rate_limited`, request errors → `client`). A stream must end
+  `server`, `rate_limit_error` → `rate_limited`, `authentication_error`/`permission_error` →
+  `auth`, `not_found_error` → `not_found`, other request errors → `client`). A stream must end
   with `message_stop`.
 
-Adapters throw `UpstreamError { kind: 'timeout' | 'network' | 'rate_limited' | 'server' | 'client', status?, retryAfterMs? }`.
-`client` (4xx other than 408/429) is not retryable and not eligible for fallback, because the same
-request would fail everywhere. Shared HTTP handling (`http.ts`, `sse.ts`):
+Adapters throw `UpstreamError { kind, status?, retryAfterMs? }`. The kind decides three things,
+exposed as properties so the router never inspects statuses:
+
+| kind           | from status      | `retryable` (same target) | `fallbackEligible` | `countsAgainstTarget` (breaker) |
+| -------------- | ---------------- | ------------------------- | ------------------ | ------------------------------- |
+| `timeout`      | 408, our timeout | yes                       | yes                | yes                             |
+| `network`      | (no response)    | yes                       | yes                | yes                             |
+| `rate_limited` | 429              | yes                       | yes                | yes                             |
+| `server`       | 5xx (incl. 529)  | yes                       | yes                | yes                             |
+| `auth`         | 401, 403         | no                        | yes                | yes                             |
+| `not_found`    | 404              | no                        | yes                | yes                             |
+| `client`       | any other 4xx    | no                        | no                 | no                              |
+
+`auth` (the provider rejects the gateway's credential for it) and `not_found` (the provider does
+not know the configured model) are properties of one target's configuration: retrying the same
+target cannot help, but another target can serve the request. They count as circuit-breaker
+failures on purpose: the request carries none of the client's credentials and the model id comes
+from config, so such a target fails every request. Opening its circuit stops hammering the
+provider with a rejected key (which providers may flag as abuse) and sends traffic straight to the
+fallback without a wasted round trip; the half-open probe after `cooldownMs` notices when the
+configuration has been fixed. `client` errors (400, 422 and other request-shaped 4xx) are caused
+by the request and would fail identically everywhere, so they stop routing and say nothing about
+the target's health. Shared HTTP handling (`http.ts`, `sse.ts`):
 
 - Status → kind via `upstreamKindForStatus` (so Anthropic's `529` is a retryable `server`).
   `retry-after-ms`, then `retry-after` as delta-seconds or an HTTP-date (resolved on the injected
@@ -302,7 +323,9 @@ A model alias maps to an ordered list of targets `{ provider, model }`.
   verdict (they neither count as failures nor close the circuit), and a permit acquired before the
   circuit last changed state is ignored. Retrying stops as soon as the target's circuit opens.
   Every state change updates `gateway_circuit_state`.
-- Fallback to the next target when a target is exhausted or its circuit is open.
+- Fallback to the next target when a target is exhausted, failed with a non-retryable but
+  fallback-eligible kind (`auth`, `not_found`), or its circuit is open. A `client` failure ends
+  routing at once.
 - Streaming: retry and fallback are only possible **before the first chunk is sent to the
   client**. After that, a failure terminates the stream with an SSE error event. A streamed
   attempt is settled (breaker and `upstream_attempts_total`) once, when the stream ends.

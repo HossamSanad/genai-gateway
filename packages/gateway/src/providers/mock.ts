@@ -18,6 +18,8 @@ const SEGMENT = /\s*\S+/g;
 const FAILURE_STATUS: Partial<Record<UpstreamErrorKind, number>> = {
   rate_limited: 429,
   server: 500,
+  auth: 401,
+  not_found: 404,
   client: 400,
 };
 

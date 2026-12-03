@@ -26,7 +26,15 @@ const envVarName = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'must be an environment variable name, not a value');
 const httpUrl = z.url({ protocol: /^https?$/ });
-const upstreamErrorKind = z.enum(['timeout', 'network', 'rate_limited', 'server', 'client']);
+const upstreamErrorKind = z.enum([
+  'timeout',
+  'network',
+  'rate_limited',
+  'server',
+  'auth',
+  'not_found',
+  'client',
+]);
 
 const serverSchema = z.strictObject({
   host: z.string().min(1).default('0.0.0.0'),

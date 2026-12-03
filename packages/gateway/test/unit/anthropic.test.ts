@@ -205,7 +205,9 @@ describe('AnthropicProvider.chat', () => {
     [529, 'server'],
     [500, 'server'],
     [400, 'client'],
-    [401, 'client'],
+    [401, 'auth'],
+    [403, 'auth'],
+    [404, 'not_found'],
   ] as const)('maps HTTP %i to kind %s with a log-safe summary', async (status, kind) => {
     upstream = await FakeUpstream.start(
       json(
@@ -216,7 +218,7 @@ describe('AnthropicProvider.chat', () => {
     );
     const error = await upstreamError(provider().chat(req, ctx()));
     expect(error).toMatchObject({ kind, status, retryAfterMs: 3000 });
-    expect(error.retryable).toBe(kind !== 'client');
+    expect(error.retryable).toBe(kind === 'rate_limited' || kind === 'server');
     expect(error.message).toBe(`anthropic "claude": HTTP ${status} (overloaded_error: Overloaded)`);
   });
 
@@ -290,6 +292,9 @@ describe('AnthropicProvider.chatStream', () => {
     ['api_error', 'server'],
     ['rate_limit_error', 'rate_limited'],
     ['invalid_request_error', 'client'],
+    ['authentication_error', 'auth'],
+    ['permission_error', 'auth'],
+    ['not_found_error', 'not_found'],
     ['something_new', 'server'],
   ] as const)('turns a mid-stream %s event into a %s failure', async (type, kind) => {
     upstream = await FakeUpstream.start(

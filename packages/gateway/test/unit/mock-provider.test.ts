@@ -108,6 +108,8 @@ describe('MockProvider', () => {
 
   it.each([
     ['server', 500],
+    ['auth', 401],
+    ['not_found', 404],
     ['client', 400],
     ['network', undefined],
     ['timeout', undefined],

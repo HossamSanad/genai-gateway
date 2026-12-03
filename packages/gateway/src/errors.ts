@@ -69,7 +69,8 @@ export function internalError(cause?: unknown): GatewayError {
   return new GatewayError('internal_error', 'An internal error occurred.', { cause });
 }
 
-export type UpstreamErrorKind = 'timeout' | 'network' | 'rate_limited' | 'server' | 'client';
+export type UpstreamErrorKind =
+  'timeout' | 'network' | 'rate_limited' | 'server' | 'auth' | 'not_found' | 'client';
 
 export interface UpstreamErrorOptions {
   /** Upstream HTTP status, when there was a response. */
@@ -97,16 +98,36 @@ export class UpstreamError extends Error {
   }
 
   /**
-   * `client` errors (4xx other than 408/429) would fail identically on every target, so they
-   * are neither retried nor eligible for fallback.
+   * Whether the same target may be tried again. `auth` (the provider rejected the gateway's
+   * credential) and `not_found` (the provider does not know the model) fail the same way on every
+   * retry, and `client` errors are caused by the request itself.
    */
   get retryable(): boolean {
+    return this.kind !== 'client' && this.kind !== 'auth' && this.kind !== 'not_found';
+  }
+
+  /**
+   * Whether the next target may be tried. `auth` and `not_found` are specific to one target's
+   * configuration, so another target can still serve the request; a `client` error would fail
+   * identically everywhere.
+   */
+  get fallbackEligible(): boolean {
+    return this.kind !== 'client';
+  }
+
+  /**
+   * Whether the failure says something about the target's health, i.e. counts towards opening
+   * its circuit. A `client` error is caused by the request, not the target.
+   */
+  get countsAgainstTarget(): boolean {
     return this.kind !== 'client';
   }
 }
 
 /** Maps an upstream HTTP status to an error kind, per the adapter contract. */
 export function upstreamKindForStatus(status: number): UpstreamErrorKind {
+  if (status === 401 || status === 403) return 'auth';
+  if (status === 404) return 'not_found';
   if (status === 408) return 'timeout';
   if (status === 429) return 'rate_limited';
   if (status >= 500) return 'server';

@@ -323,6 +323,61 @@ describe('fault injection through the router', () => {
     expect(await h.circuit('bad')).toBe(0);
   });
 
+  it.each([
+    [401, 'auth', 'invalid_api_key'],
+    [403, 'auth', 'permission_denied'],
+    [404, 'not_found', 'model_not_found'],
+  ] as const)(
+    'upstream returns %i: no retry, fallback to the next target, counts against the circuit',
+    async (status, kind, code) => {
+      const bad = await upstream(json(status, { error: { code, message: 'rejected' } }));
+      const good = await upstream(healthy('from good'));
+      const h = harness(openAi(bad), good, {
+        circuit: { failureThreshold: 2, cooldownMs: 10_000 },
+      });
+      await expect(h.router.chat('chat', req, ctx())).resolves.toMatchObject({
+        providerId: 'good',
+        attempts: 2,
+        result: { content: 'from good' },
+      });
+      expect(bad.requests).toHaveLength(1);
+      expect(await h.attempts('bad', kind)).toBe(1);
+
+      // A misconfigured target fails every request: after the threshold its circuit opens and
+      // it stops receiving traffic until the cooldown's probe.
+      await h.router.chat('chat', req, ctx());
+      expect(await h.circuit('bad')).toBe(2);
+      await expect(h.router.chat('chat', req, ctx())).resolves.toMatchObject({ attempts: 1 });
+      expect(bad.requests).toHaveLength(2);
+    },
+  );
+
+  it('anthropic authentication_error falls back without retrying', async () => {
+    const bad = await upstream(
+      json(401, {
+        type: 'error',
+        error: { type: 'authentication_error', message: 'invalid x-api-key' },
+      }),
+    );
+    const good = await upstream(healthy('from good'));
+    const h = harness(anthropic(bad), good);
+    const routed = await h.router.chatStream('chat', req, ctx());
+    expect(routed).toMatchObject({ providerId: 'good', attempts: 2 });
+    await drain(routed.result);
+    expect(bad.requests).toHaveLength(1);
+    expect(await h.attempts('bad', 'auth')).toBe(1);
+  });
+
+  it('upstream returns 422: no retry, no fallback', async () => {
+    const bad = await upstream(json(422, { error: { message: 'unprocessable' } }));
+    const good = await upstream(healthy('from good'));
+    const h = harness(openAi(bad), good);
+    const error = await gatewayError(h.router.chat('chat', req, ctx()));
+    expect(error.code).toBe('upstream_error');
+    expect(error.headers['x-gateway-attempts']).toBe('1');
+    expect(good.requests).toHaveLength(0);
+  });
+
   it('anthropic 529 overloaded is retried', async () => {
     const bad = await upstream(
       json(529, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }),
