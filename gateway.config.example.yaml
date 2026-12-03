@@ -9,6 +9,8 @@
 server:
   host: ${HOST:-0.0.0.0}
   port: ${PORT:-8080}
+  # Serve /healthz, /readyz and /metrics on a separate port instead (e.g. cluster-internal only).
+  # adminPort: 9090
   bodyLimitBytes: 1048576
   shutdownGraceMs: 10000
 
@@ -67,3 +69,19 @@ tenants:
     rateLimit: { requestsPerMinute: 60 }
     quota: { tokensPerDay: 200000 }
     pipeline: { masking: true, contentFilter: true }
+
+# Rate limits and quotas. `memory` is correct for a single replica; with several replicas use
+# `redis` so limits are shared. The Redis URL (it may contain a password) is read from the
+# environment variable named in `urlEnv`:
+#
+#   REDIS_URL=redis://localhost:6379 GATEWAY_CONFIG=... npm start
+limits:
+  store: memory
+  # store: redis
+  # redis:
+  #   urlEnv: REDIS_URL
+  #   keyPrefix: 'genai-gateway:'
+  #   connectTimeoutMs: 2000
+  #   commandTimeoutMs: 100
+  # What a request gets when Redis is unreachable or slow (see docs/architecture.md).
+  onStoreError: { rateLimit: fail-open, quota: fail-open }

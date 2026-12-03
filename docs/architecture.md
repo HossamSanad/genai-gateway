@@ -22,8 +22,6 @@ Goals
 
 Non-goals (documented, not built)
 
-- Distributed rate limiting. Limits are in-process behind an interface; a Redis implementation is
-  the obvious next step and is listed in the roadmap.
 - Model-based content moderation. The filter is rule-based behind an interface.
 - A management UI or a database. Configuration is a validated YAML file plus environment variables.
 
@@ -167,6 +165,7 @@ Every error uses one envelope and a stable machine-readable `code`:
 | 502  | `upstream_error`       | `upstream_error`        | All targets failed, not all unavailable/timed out, or a `client` failure |
 | 503  | `upstream_unavailable` | `upstream_error`        | All targets unavailable (circuit open / network)                         |
 | 504  | `upstream_timeout`     | `upstream_error`        | All targets timed out                                                    |
+| 503  | `limits_unavailable`   | `api_error`             | Limit store unreachable and its policy is `fail-closed`; `retry-after`   |
 | 500  | `internal_error`       | `api_error`             | Anything else; message is generic, details logged                        |
 
 Authentication runs before the body is read, so an unauthenticated request gets `401` even if its
@@ -401,33 +400,157 @@ enabled per tenant through the tenant's `pipeline` switch of the same name (`mas
 
 ## Tenancy, authentication and limits (`src/auth`, `src/limits`)
 
-- Config stores `sha256` hashes of API keys, never the keys. Lookup hashes the presented key and
-  compares with `timingSafeEqual`. A helper script generates a key and prints its hash.
-- A tenant has `allowedModels`, `rateLimit.requestsPerMinute`, `quota.tokensPerDay` and pipeline
-  settings.
-- `RateLimiter` and `QuotaStore` are interfaces. The in-memory implementations are a token bucket
-  per tenant and a per-day token counter (UTC day). Quota is checked before the call and charged
-  with actual usage after it, including for streams.
+### Authentication
+
+- Config stores `sha256` hashes of API keys, never the keys. A helper script generates a key and
+  prints its hash.
+- Lookup hashes the presented key, finds the digest in a map, then confirms with
+  `timingSafeEqual`. The cost does not depend on the number of keys (scanning every stored hash
+  would make each unauthenticated request cost O(keys)). The map lookup's timing can only depend on
+  the attacker's own digest; learning a stored key from it would mean inverting SHA-256.
+- `Authorization` must be exactly one `Bearer <token>` header whose token is an RFC 6750
+  `b64token` of at most 256 characters. A repeated `Authorization` header is rejected rather than
+  resolved: Node keeps the first, a proxy in front may use the last, and that ambiguity is where
+  auth-confusion bugs come from. Authentication runs in `onRequest`, before the body is read.
+
+### Rate limit and quota
+
+A tenant has `allowedModels`, `rateLimit.requestsPerMinute`, `quota.tokensPerDay` and pipeline
+settings. `RateLimiter` and `QuotaStore` are interfaces with two implementations each, selected by
+`limits.store`:
+
+- `memory` (default): a token bucket and a per-UTC-day counter in process. Correct for one replica
+  only: N replicas admit N times the limit.
+- `redis`: shared by every replica, one Redis connection (ioredis) per replica.
+
+**Token bucket.** Capacity `requestsPerMinute`, refilled continuously at `requestsPerMinute / 60 s`.
+In Redis, refill, take and expiry are one Lua script, so concurrent requests from any number of
+replicas are serialised by Redis and can never jointly exceed the bucket. The script takes the time
+from Redis `TIME`, so replicas with skewed clocks agree on refill. Calling `TIME` before a write is
+safe because Redis replicates scripts by their effects (the resulting `HSET`/`PEXPIRE`): the
+default since Redis 5 and the only mode since Redis 7, so `redis.replicate_commands()` is not
+needed. The key expires when the bucket would be full again, so idle tenants cost no memory.
+Scripts run with `EVALSHA` and fall back to `EVAL` on `NOSCRIPT` (after a Redis restart, failover
+or `SCRIPT FLUSH`), which also caches them again.
+
+**Quota: reservation, not best effort.** Usage is only known after the call, so a plain "check,
+then charge" admits every request that arrives while the tenant is still under the limit, and all
+of them run to completion: the overshoot grows with concurrency and with the number of replicas.
+Instead, admission is one atomic step that checks `used < tokensPerDay` and adds an estimate of the
+request to the counter; when the request ends, the estimate is replaced by actual usage
+(`settle`).
+
+- Estimate: prompt tokens of the request (templates expanded from config) plus `max_tokens`, or
+  `limits.quotaReserveCompletionTokens` (default 1024) when the client sets none.
+- Overshoot bound: concurrent requests see each other's reservations, so once the counter reaches
+  the limit nobody else is admitted. If every estimate is at least the request's actual usage, the
+  day's total stays below `tokensPerDay` plus the size of the last admitted request, whatever the
+  concurrency or number of replicas. Where an estimate is low (no `max_tokens` and a long
+  completion, or a provider tokenizer that counts more tokens than the gateway's estimate), the
+  bound grows by the sum of those underestimates over the requests in flight at the boundary.
+  Best-effort overshoot, by comparison, is bounded only by the sum of all requests in flight.
+- Admission keeps the rule `used < limit`, so a large request is not refused while budget remains;
+  it is simply the last one admitted.
+- A replica that dies between reservation and settlement leaves the estimate charged: the error is
+  towards the tenant paying for what it plausibly used, never towards free tokens.
+- The counter is per tenant and UTC day (`<prefix>quota:<tenant>:<YYYY-MM-DD>`) and expires at the
+  end of the following day. A reservation is settled against the day it was made on, so a request
+  that spans midnight does not distort the new day. The day comes from the gateway's clock:
+  replicas whose clocks differ by `s` seconds may count up to `s` seconds of traffic around
+  midnight against different days.
+
+**What is charged.** The provider's reported usage. When it never arrives (the client disconnects
+mid-stream, or the stream fails after content was sent), the charge is the estimated prompt tokens
+plus the tokens of the content received so far, and the access log says `usageEstimated: true`.
+Without this, disconnecting just before the final chunk would make every stream free. A client
+that disconnects before a non-streamed reply is charged the prompt. A request rejected before the
+upstream call, or whose upstream failed without output, is charged 0.
+
+### When the limit store fails
+
+Redis commands fail at once instead of queueing while disconnected, and each has a short timeout
+(`commandTimeoutMs`, default 100 ms; at most twice that right after a script-cache flush), so a sick
+Redis costs a request at most that long. Then `onStoreError` decides, separately for each limit:
+
+- `rateLimit: fail-open` (default). Rate limiting protects capacity over a one-minute window;
+  upstream providers enforce their own limits, which the router handles as `rate_limited`. Failing
+  closed would turn a Redis outage into a full gateway outage. Fail-open responses carry no
+  `x-ratelimit-*` headers, since there are no real numbers to report.
+- `quota: fail-open` (default). The quota is a daily budget, and the overshoot from an outage is
+  bounded by its duration times the tenant's traffic, visible through
+  `gateway_limits_store_errors_total` alerts. Failing closed makes Redis a hard dependency of every
+  request. Deployments where the quota is a hard spending cap set `quota: fail-closed`; requests
+  then get `503 limits_unavailable`. Settlement never fails a request under either policy (the
+  response already exists). A request admitted by fail-open reserves nothing and is charged its
+  full usage at settlement if Redis is back by then; usage of requests that end while Redis is down
+  is lost.
+
+Every failure increments `gateway_limits_store_errors_total{op}`; the warning log is rate-limited
+to one line per 10 seconds, with the number of failures suppressed since the last line.
+
+**Readiness policy.** With `store: redis`, `/readyz` answers `503` (`starting`) until Redis has
+been reached once since the process started. That stops a rollout whose new replicas cannot reach
+Redis (wrong URL, network policy) while the old replicas keep serving. After that, a Redis outage
+does **not** flip readiness: every replica shares the same Redis, so failing readiness would take
+the whole fleet out of the load balancer at once and turn a degraded limiter into a total outage;
+`onStoreError` governs instead. The body reports the live state, e.g.
+`{"status":"ready","checks":{"limitsStore":"down"}}`.
+
+On graceful shutdown the Redis connection is closed after the HTTP server has drained.
 
 ## Observability (`src/observability`)
 
-- **Logs** — pino JSON, one access-log line per request with `requestId`, `tenantId`, `model`,
-  `provider`, `status`, `durationMs`, token counts. Message content is never logged; the
-  `authorization` header and any `apiKey` field are redacted at the logger level.
+- **Logs** — pino JSON, one access-log line per request with `requestId`, `traceId` (when tracing
+  is on), `tenantId`, `model`, `provider`, `status`, `errorCode`, `durationMs`, token counts and
+  `usageEstimated`. For a client that disconnects, the line is written once the request's usage
+  has been accounted (bounded wait), so it carries the charged tokens. Message content is never
+  logged; the `authorization` header and any `apiKey` field are redacted at the logger level.
 - **Metrics** (prefix `gateway_`):
   - `http_requests_total{route,method,status}`
   - `http_request_duration_seconds{route}` histogram
+  - `http_requests_in_flight` gauge
   - `chat_requests_total{tenant,model,provider,outcome}`
   - `chat_time_to_first_token_seconds{model,provider}` histogram
+  - `chat_active_streams` gauge
   - `tokens_total{tenant,model,provider,type}`
   - `upstream_attempts_total{provider,outcome}`
   - `circuit_state{provider,model}` gauge (0 closed, 1 half-open, 2 open)
   - `rate_limited_total{tenant,reason}`
+  - `limits_store_errors_total{op}` (`rate_limit`, `quota_check`, `quota_reserve`, `quota_settle`,
+    `connection`)
   - `content_filter_total{rule,action,stage}`
   - `pii_masked_total{entity}`
-- **Traces** — OpenTelemetry, enabled when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. One span per
-  request, child spans per pipeline module and per upstream attempt, using the `gen_ai.*`
-  semantic-convention attribute names. Prompt content is not attached to spans.
+  - `build_info{version,revision,nodejs_version}`, constant 1 (`revision` from `GIT_COMMIT` when it
+    is a commit hash, else `unknown`)
+  - Node.js process metrics (`process_*`, `nodejs_*`, with the prefix)
+- **Label cardinality** — every label value comes from a bounded set: `route` is the route template
+  or `unmatched`, never the raw URL; `method` is a common method or `_OTHER`; `model` is a
+  configured alias and is set only once the alias is authorized (unknown or forbidden names are
+  reported as `none`); `tenant` exists only for authenticated tenants; `provider`, `rule` and
+  `entity` come from config or code; `outcome` is `success` or an error code.
+- **Traces** — OpenTelemetry, enabled when `OTEL_EXPORTER_OTLP_ENDPOINT` (or
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set: OTLP/HTTP exporter behind a batch span processor,
+  flushed on graceful shutdown; resource attributes `service.name` (`OTEL_SERVICE_NAME`, default
+  `genai-gateway`), `service.version` and, when known, `vcs.ref.head.revision`. The tracer keeps
+  its own context manager and propagator instead of registering OpenTelemetry globals.
+  - Span tree: one `SERVER` span per request (e.g. `POST /v1/chat/completions`; probes and
+    `/metrics` are not traced) with child spans per pipeline module and per upstream attempt.
+  - The root span carries `http.request.method`, `http.route`, `http.response.status_code`,
+    `tenant.id`, `gateway.request_id`, and for chat requests `gen_ai.operation.name` (`chat`),
+    `gen_ai.request.model` (the alias), `gen_ai.response.model` (the upstream model),
+    `gen_ai.provider.name`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`,
+    `gen_ai.response.finish_reasons` and `gateway.usage.estimated`.
+  - Errors set the span status to `ERROR` with the stable error code as status message and as
+    `error.type`; error messages, stacks and upstream bodies are never recorded. On the root span
+    only 5xx outcomes fail the span (including a stream that failed after it started); 4xx
+    outcomes record `error.type` only, as in the OpenTelemetry HTTP server conventions.
+  - No prompt or completion content is attached to any span.
+  - W3C trace context: an incoming `traceparent` is continued (an invalid one starts a new trace).
+    Every request is sampled regardless of the caller's `sampled` flag, so a client cannot keep its
+    requests out of traces. Upstream calls carry `traceparent` with the upstream-attempt span as
+    parent: the provider registry receives a `fetch` wrapped by `withTracePropagation`, which
+    injects the active span's context, so adapters only have to use the injected `fetch`.
+  - Responses carry `x-trace-id` when tracing is on, equal to `traceId` in the access log.
 - `Metrics` and `Tracer` are passed in through `deps`, so tests assert on them directly.
 
 ## Configuration (`src/config`)
@@ -440,7 +563,18 @@ it is applied to string values after YAML parsing, so a reference inside a YAML 
 everywhere.
 
 ```yaml
-server: { host: 0.0.0.0, port: 8080, bodyLimitBytes: 1048576, shutdownGraceMs: 10000 }
+server:
+  host: 0.0.0.0
+  port: 8080
+  # adminPort: 9090           # optional: serve /healthz, /readyz, /metrics only here
+  # adminHost: 0.0.0.0        # interface for adminPort; defaults to host
+  bodyLimitBytes: 1048576
+  maxHeaderBytes: 16384 # request line + headers; larger requests get 431
+  headersTimeoutMs: 10000 # time to receive the headers (slowloris)
+  requestTimeoutMs: 30000 # time to receive the whole request, body included
+  keepAliveTimeoutMs: 5000
+  socketIdleTimeoutMs: 120000 # no bytes either way for this long: socket destroyed
+  shutdownGraceMs: 10000
 providers:
   # mock options: latencyMs, chunkDelayMs, failRate (0..1), failWith (an UpstreamError kind),
   # streamFailAfterChunks
@@ -491,14 +625,48 @@ tenants:
     rateLimit: { requestsPerMinute: 60 }
     quota: { tokensPerDay: 200000 }
     pipeline: { masking: true, contentFilter: true } # both default to true
+limits:
+  store: memory # or redis
+  # redis:
+  #   urlEnv: REDIS_URL       # the URL (it may hold a password) comes from this variable
+  #   keyPrefix: 'genai-gateway:'
+  #   connectTimeoutMs: 2000
+  #   commandTimeoutMs: 100
+  onStoreError: { rateLimit: fail-open, quota: fail-open }
+  quotaReserveCompletionTokens: 1024
 ```
+
+Validation also enforces `headersTimeoutMs <= requestTimeoutMs` (Node requires it),
+`socketIdleTimeoutMs > resilience.timeoutMs` (an idle timeout shorter than an upstream attempt
+would cut off healthy non-streamed requests), `adminPort != port`, and a `limits.redis` section
+when `store: redis`. The Redis URL variable is checked at startup like provider keys. Tracing is
+configured by the standard `OTEL_*` environment variables, not by the file.
 
 ## Security
 
-- Keys hashed at rest and compared in constant time; upstream credentials only from environment.
+- Keys hashed at rest, looked up by digest at a cost independent of the number of keys, confirmed
+  with `timingSafeEqual`. Malformed, oversized (over 256 characters) and repeated `Authorization`
+  headers are rejected. Upstream credentials and the Redis URL come only from environment
+  variables named in config.
 - Upstream URLs come only from operator config, never from request input (no SSRF surface).
-- Strict schema validation, body size limit, request timeout, security response headers.
-- No prompt or completion content in logs, metrics or traces.
+- Strict schema validation; body size limit (`413`) and header size limit (`431`).
+- Slow clients: `headersTimeoutMs` (slowloris), `requestTimeoutMs` (a body trickled byte by byte;
+  Fastify's default of 0 would disable Node's own limit), `socketIdleTimeoutMs` (a client that
+  stops reading a response) and `keepAliveTimeoutMs`. Node enforces the first two on a check
+  interval of at most one second instead of its 30-second default.
+- Operational routes are unauthenticated. `server.adminPort` moves them to a separate listener
+  bound to `adminHost`, so `/metrics` (which names tenants) and the probes can be kept off the
+  public interface.
+- Security headers on every response: `x-content-type-options: nosniff`, `x-frame-options: DENY`,
+  `content-security-policy: default-src 'none'; frame-ancestors 'none'`,
+  `referrer-policy: no-referrer`, `cache-control: no-store` (`no-cache` on SSE),
+  `strict-transport-security: max-age=31536000` (honoured only over HTTPS, i.e. behind the
+  TLS-terminating proxy) and `cross-origin-resource-policy: same-origin`. No `server` or
+  `x-powered-by` header.
+- No prompt or completion content in logs, metrics or traces. Metric label values are bounded (see
+  Observability), so request input cannot create time series; `GIT_COMMIT` becomes a label only if
+  it looks like a commit hash.
+- Callers cannot opt out of tracing through `traceparent`: every request is sampled.
 - Content-filter patterns are operator-supplied; they are compiled at startup and input length is
   capped by the body limit. Regexes in the masking module are linear-time by construction.
 - Container runs as a non-root user on a minimal base image with a read-only root filesystem.
