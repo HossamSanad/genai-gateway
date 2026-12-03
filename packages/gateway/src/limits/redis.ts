@@ -259,7 +259,10 @@ export class RedisLimitsConnection {
     if (this.redis.status === 'end') return;
     if (this.redis.status === 'ready') {
       try {
+        // QUIT resolves on the server's reply; the socket closes (status `end`) a tick later.
+        const ended = new Promise<void>((resolve) => this.redis.once('end', resolve));
         await this.redis.quit();
+        await ended;
         return;
       } catch {
         // Fall through to a hard disconnect.
