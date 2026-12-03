@@ -8,3 +8,4 @@ coverage/
 gateway.config.yaml
 .DS_Store
 *.log
+.claude/
