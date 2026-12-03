@@ -4,7 +4,6 @@ import {
   makeUsage,
   sleep,
   type ChatChunk,
-  type ChatMessage,
   type ChatRequest,
   type ChatResponse,
   type Clock,
@@ -12,19 +11,9 @@ import {
   type RandomSource,
 } from '../domain/index.js';
 import type { CallContext, Provider } from './provider.js';
+import { estimatePromptTokens, estimateTokens } from './tokens.js';
 
-const TOKEN = /[A-Za-z0-9]+|[^\sA-Za-z0-9]/g;
 const SEGMENT = /\s*\S+/g;
-
-/** Deterministic token estimate: each alphanumeric run and each other non-space char is a token. */
-export function estimateTokens(text: string): number {
-  return text.match(TOKEN)?.length ?? 0;
-}
-
-/** Content tokens plus one per message for the role. */
-export function estimatePromptTokens(messages: readonly ChatMessage[]): number {
-  return messages.reduce((sum, message) => sum + estimateTokens(message.content) + 1, 0);
-}
 
 const FAILURE_STATUS: Partial<Record<UpstreamErrorKind, number>> = {
   rate_limited: 429,
