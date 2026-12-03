@@ -293,18 +293,67 @@ enabled per tenant through the tenant's `pipeline` switch of the same name (`mas
 - **Templating** — resolves `template.id` + `variables` into messages from templates defined in
   config. `{{name}}` placeholders, all variables required and unknown variables rejected, no code
   execution, values are inserted as data (never re-scanned for placeholders).
-- **Masking** — detects e-mail addresses, phone numbers, IBANs (mod-97 checked) and payment card
-  numbers (Luhn checked) in message content and replaces each distinct value with a stable
-  placeholder such as `<EMAIL_1>`. The mapping lives only in `ctx.state` for the duration of the
-  request. On the way out, placeholders are restored. For streaming, a placeholder may be split
-  across chunks, so `onStream` holds back any trailing text that could be the start of a
-  placeholder until it can be resolved.
-- **Content filter** — ordered rules `{ id, pattern, flags?, action: 'block' | 'flag', applyTo: 'input' | 'output' | 'both' }`.
-  `pattern` is a JavaScript regular expression source and `flags` a subset of `imsu` (JavaScript
-  has no inline `(?i)` syntax).
-  `block` fails the request with `content_filtered` (rule id in logs and metrics, not the matched
-  text); `flag` only records a metric. For streaming output the filter evaluates the accumulated
-  text and terminates the stream with `finish_reason: content_filter`.
+- **Masking** — detects e-mail addresses, phone numbers, IBANs and payment card numbers in message
+  content and replaces each distinct value with a stable placeholder. The mapping lives only in
+  `ctx.state` for the duration of the request; values are never logged, only
+  `pii_masked_total{entity}` (one per masked occurrence) is recorded. On the way out, placeholders
+  are restored.
+  - _Placeholder scheme._ `<EMAIL_1_3f9a2c7e>`: entity, a per-entity counter, and a per-request
+    token of 32 random bits. The same value maps to the same placeholder across all messages of
+    the request. The token is re-drawn until it occurs nowhere in the request, and only
+    placeholders carrying it are restored, so any restorable placeholder in the output can only
+    stem from the gateway. User text that looks like a placeholder (`<EMAIL_1>`, or one copied
+    from another request) is therefore never turned into a real value and round-trips unchanged.
+    Escaping user text would also be sound but would alter what the model sees. If the model
+    mangles a placeholder, the client sees the placeholder, never someone else's value.
+  - _Detectors._ E-mail: practical `local@domain.tld` (Unicode letters allowed; RFC-exotic local
+    parts such as quoted strings are not detected). IBAN: country length table plus ISO 7064
+    mod-97, spaced or unspaced, any case. Card: 13–19 digits, one consistent separator (space or
+    dash) or none, issuer prefix 2–6, Luhn. Phone: international (`+` or `00`, 8–15 digits),
+    national with trunk `0` (9–12 digits when formatted, 10–11 as a bare run) and North American
+    `3-3-4` groups. Trade-off: to keep order numbers, ids, dates, IPs, versions and prices
+    unmasked, bare digit runs without a `+`/`0` prefix are never phones (so `5551234567` is
+    missed), and space-separated numbers following a phone may be absorbed up to the E.164
+    length. Overlapping candidates are resolved by priority e-mail > IBAN > card > phone
+    (checksummed entities beat the heuristic one), so a card is never half-consumed as a phone.
+  - _Linear time._ Candidates start only at the beginning of a character run (negative
+    lookbehind), repetitions are unambiguous or bounded, and checksum/shape validation is done in
+    code with bounded work per candidate. A test feeds 200 kB adversarial inputs per detector.
+  - _Streaming._ A placeholder may be split across any number of chunks. `onStream` holds back
+    exactly the longest suffix of the received text that is a proper prefix of one of this
+    request's placeholders and emits everything before it at once (restored). Placeholders contain
+    `<` only at position 0, so no placeholder can straddle the cut; the hold-back is minimal and
+    shorter than the longest placeholder. Text that only looked like a placeholder start is
+    emitted unchanged and in order; the remainder is flushed before `done`.
+- **Content filter** — ordered rules `{ id, pattern, flags?, action: 'block' | 'flag', applyTo: 'input' | 'output' | 'both' }`,
+  compiled once at startup. `pattern` is a JavaScript regular expression source and `flags` a
+  subset of `imsu` (JavaScript has no inline `(?i)` syntax). Each message is evaluated on its own.
+  Rules run in configured order: matching `flag` rules record
+  `content_filter_total{rule,action,stage}`, the first matching `block` rule records it and fails
+  the request with `content_filtered` (non-streaming output too). The rule id goes to logs and
+  metrics; the matched text never goes to logs, metrics or the client.
+  - _Streaming output._ Text is delivered only once it is `holdBackChars` (default 32) behind the
+    newest received character, and each chunk is evaluated against a tail window of
+    `scanWindowChars` (default 1024) plus 64 characters of context for `\b`, `^` and lookbehinds,
+    so the cost per chunk is bounded instead of growing with the stream. On a `block` match the
+    text before the match is delivered, nothing from the match on, and the stream ends with
+    `finish_reason: content_filter`; the upstream call is abandoned. Guarantees: a match of up to
+    `scanWindowChars` characters is always detected, and one of up to `holdBackChars + 1`
+    characters is never partially delivered. Longer matches may already be partly delivered (text
+    cannot be recalled) or, beyond the window, missed. Assertions after the match (`\b`, `$`,
+    lookahead) are evaluated against the text received so far and can fire earlier than on the
+    complete text. A `flag` rule is counted at most once per stream. Both sizes are constructor
+    options of `ContentFilterModule`; larger hold-backs delay every token by that many characters.
+  - _Usage on a blocked stream._ Provider usage only arrives at the end of a stream, so the
+    `content_filter` `done` chunk reports zero usage and the request is not charged to the quota,
+    like a client disconnect. A blocked non-streaming response is not charged either.
+- **Ordering of masking and filtering.** Inbound `templating → masking → contentFilter`, outbound
+  the reverse: the output filter sees the provider's output before unmasking. Both filter stages
+  therefore evaluate exactly what crosses the provider boundary (placeholders, not raw PII): the
+  filter guards what is sent to and received from the provider, and PII is already neutralised
+  by masking, so no raw value ever reaches a rule or its logs. Consequence: rules aimed at raw PII
+  (e.g. an e-mail domain) only fire for tenants with masking switched off; PII is masking's job.
+  Restored values were the user's own input and are not re-filtered.
 
 ## Tenancy, authentication and limits (`src/auth`, `src/limits`)
 
