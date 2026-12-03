@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // Web-platform globals only (fetch, streams, AbortController, TextDecoder) and no Node types,
+    // so the client cannot depend on Node-only APIs and runs in any runtime with fetch.
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
+    "rootDir": "src",
+    "outDir": "dist",
+    "noEmit": false
+  },
+  "include": ["src"]
+}
