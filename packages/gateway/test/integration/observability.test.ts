@@ -200,7 +200,7 @@ describe('logs never contain credentials or content', () => {
       [{ model: 'fallback', messages: message }, auth()],
       [{ model: 'broken', messages: message }, auth()],
       [{ model: 'midstream', stream: true, messages: message }, auth()],
-      [{ model: 'unimplemented', messages: message }, auth()],
+      [{ model: 'unreachable', messages: message }, auth()],
       [{ model: 'default', messages: message, extra: pii }, auth()],
       [{ model: 'default', template: { id: 'summarize', variables: { text: pii } } }, auth()],
       [{ model: 'default', template: { id: 'nope', variables: { text: pii } } }, auth()],

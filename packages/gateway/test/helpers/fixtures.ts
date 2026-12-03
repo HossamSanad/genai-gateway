@@ -10,7 +10,7 @@ import { ManualClock } from './clock.js';
 export const DEMO_KEY = 'gk_test_demo_key';
 export const LIMITED_KEY = 'gk_test_limited_key';
 
-/** A raw (pre-validation) config document exercising every Phase-1 behaviour. */
+/** A raw (pre-validation) config document with an alias for every routing outcome. */
 export function rawTestConfig(): Record<string, unknown> {
   return {
     server: { port: 0, bodyLimitBytes: 2048 },
@@ -21,7 +21,8 @@ export function rawTestConfig(): Record<string, unknown> {
       { id: 'mock-timeout', type: 'mock', failRate: 1, failWith: 'timeout' },
       { id: 'mock-client-error', type: 'mock', failRate: 1, failWith: 'client' },
       { id: 'mock-midstream', type: 'mock', streamFailAfterChunks: 2 },
-      { id: 'unimplemented', type: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1' },
+      // A real adapter whose upstream refuses connections (nothing listens on the discard port).
+      { id: 'unreachable', type: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1' },
     ],
     models: [
       { alias: 'default', targets: [{ provider: 'mock', model: 'mock-1' }] },
@@ -43,7 +44,7 @@ export function rawTestConfig(): Record<string, unknown> {
         ],
       },
       { alias: 'midstream', targets: [{ provider: 'mock-midstream', model: 'mid-1' }] },
-      { alias: 'unimplemented', targets: [{ provider: 'unimplemented', model: 'gpt-x' }] },
+      { alias: 'unreachable', targets: [{ provider: 'unreachable', model: 'gpt-x' }] },
       { alias: 'hidden', targets: [{ provider: 'mock', model: 'mock-1' }] },
     ],
     templates: [
@@ -68,7 +69,7 @@ export function rawTestConfig(): Record<string, unknown> {
           'slow',
           'rejected',
           'midstream',
-          'unimplemented',
+          'unreachable',
         ],
         rateLimit: { requestsPerMinute: 1000 },
         quota: { tokensPerDay: 1_000_000 },
