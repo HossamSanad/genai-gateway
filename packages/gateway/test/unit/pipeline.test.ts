@@ -147,17 +147,30 @@ describe('Pipeline', () => {
   });
 });
 
-describe('Phase-1 pass-through modules', () => {
+describe('modules with nothing to do', () => {
   const metrics = new PromMetrics();
-  const modules = [
-    new MaskingModule(metrics),
-    new ContentFilterModule([], { metrics, logger: createLogger({ level: 'silent' }) }),
-  ];
 
-  it.each(modules.map((m) => [m.name, m] as const))('%s leaves content unchanged', (_n, m) => {
-    expect(m.onRequest(request, ctx())).toBe(request);
-    expect(m.onResponse(response, ctx())).toBe(response);
+  it('a content filter without rules passes everything through untouched', () => {
+    const filter = new ContentFilterModule([], {
+      metrics,
+      logger: createLogger({ level: 'silent' }),
+    });
+    expect(filter.onRequest(request, ctx())).toBe(request);
+    expect(filter.onResponse(response, ctx())).toBe(response);
     const stream = source();
-    expect(m.onStream(stream, ctx())).toBe(stream);
+    expect(filter.onStream(stream, ctx())).toBe(stream);
+  });
+
+  it('masking leaves PII-free content unchanged in every stage', async () => {
+    const masking = new MaskingModule(metrics);
+    const c = ctx();
+    expect(masking.onRequest(request, c)).toEqual(request);
+    expect(masking.onResponse(response, c)).toBe(response);
+    const out: ChatChunk[] = [];
+    for await (const chunk of masking.onStream(source(), c)) out.push(chunk);
+    expect(out).toEqual([
+      { type: 'delta', content: 'a' },
+      { type: 'done', finishReason: 'stop', usage: response.usage },
+    ]);
   });
 });
