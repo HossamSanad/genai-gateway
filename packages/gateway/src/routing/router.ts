@@ -1,9 +1,21 @@
 import type { ModelConfig, ModelTarget, ResilienceConfig } from '../config/index.js';
-import type { ChatChunk, ChatRequest, ChatResponse, Clock, RandomSource } from '../domain/index.js';
+import {
+  sleep,
+  type ChatChunk,
+  type ChatRequest,
+  type ChatResponse,
+  type Clock,
+  type RandomSource,
+} from '../domain/index.js';
 import { GatewayError, UpstreamError, type ErrorCode, type UpstreamErrorKind } from '../errors.js';
 import type { Metrics, Tracer } from '../observability/index.js';
 import type { CallContext, Provider, ProviderRegistry } from '../providers/index.js';
-import { createCircuitBreaker, type CircuitBreaker } from './circuit-breaker.js';
+import { backoffDelay } from './backoff.js';
+import {
+  createCircuitBreaker,
+  type CircuitBreaker,
+  type CircuitPermit,
+} from './circuit-breaker.js';
 
 export interface RouteMetadata {
   /** Id of the provider that produced the result. */
@@ -55,10 +67,15 @@ export interface TargetFailure {
   model: string;
   kind: FailureKind;
   status?: number;
+  /** The adapter's error message: operator-facing, never contains prompt or completion text. */
+  detail?: string;
 }
 
-/** One attempt in flight: its abort controller and timeout can outlive `attempt` for streams. */
+/** One attempt in flight: its abort controller, timeout and permit can outlive `attempt` for streams. */
 interface Attempt {
+  provider: Provider;
+  target: ModelTarget;
+  permit: CircuitPermit;
   signal: AbortSignal;
   controller: AbortController;
   /** (Re)arms the attempt timeout. */
@@ -72,10 +89,23 @@ interface FirstChunk {
   attempt: Attempt;
 }
 
+type AttemptCall<T> = (attempt: Attempt) => Promise<T>;
+
+/** How an attempt ended, from the breaker's and the metrics' point of view. */
+type AttemptOutcome = 'success' | UpstreamError | 'no_verdict';
+
 class AttemptTimeout extends Error {
   constructor() {
     super('upstream attempt timed out');
     this.name = 'AttemptTimeout';
+  }
+}
+
+/** The target's circuit was open before any attempt could be made. */
+class CircuitOpen extends Error {
+  constructor() {
+    super('circuit open');
+    this.name = 'CircuitOpen';
   }
 }
 
@@ -110,10 +140,10 @@ export class ModelRouter implements Router {
     req: ChatRequest,
     ctx: CallContext,
   ): Promise<RoutedResult<ChatResponse>> {
-    return this.route(alias, ctx, async (provider, target, attempt) => {
+    return this.route(alias, ctx, true, async (attempt) => {
       try {
-        return await provider.chat(
-          { ...req, model: target.model },
+        return await attempt.provider.chat(
+          { ...req, model: attempt.target.model },
           { signal: attempt.signal, requestId: ctx.requestId },
         );
       } finally {
@@ -127,14 +157,19 @@ export class ModelRouter implements Router {
     req: ChatRequest,
     ctx: CallContext,
   ): Promise<RoutedResult<AsyncIterable<ChatChunk>>> {
-    const routed = await this.route(alias, ctx, async (provider, target, attempt) => {
-      const stream = provider.chatStream(
-        { ...req, model: target.model },
+    // A stream's verdict for the breaker and the attempt metric is known only when it ends, so
+    // `route` leaves a successful attempt unsettled and `continueStream` settles it.
+    const routed = await this.route(alias, ctx, false, async (attempt) => {
+      const stream = attempt.provider.chatStream(
+        { ...req, model: attempt.target.model },
         { signal: attempt.signal, requestId: ctx.requestId },
       );
       const iterator = stream[Symbol.asyncIterator]();
       try {
         const first = await iterator.next();
+        // The time-to-first-chunk bound is met. The idle timer is armed only while waiting on
+        // the upstream, never while the consumer is busy, so a slow consumer cannot time out.
+        attempt.disarmTimeout();
         return { iterator, first, attempt } satisfies FirstChunk;
       } catch (error) {
         attempt.disarmTimeout();
@@ -142,18 +177,19 @@ export class ModelRouter implements Router {
         throw error;
       }
     });
-    const target = { provider: routed.providerId, model: routed.upstreamModel };
-    return { ...routed, result: this.continueStream(routed.result, target, ctx) };
+    return { ...routed, result: this.continueStream(routed.result, ctx) };
   }
 
   /**
-   * Tries the alias' targets in order and returns the first success. Retryable failures fall back
-   * to the next target; a `client` failure stops immediately because it would fail everywhere.
+   * Tries the alias' targets in order and returns the first success. A target is retried while
+   * its failures are retryable, then the next target is tried; a `client` failure stops
+   * everything because it would fail everywhere.
    */
   private async route<T>(
     alias: string,
     ctx: CallContext,
-    call: (provider: Provider, target: ModelTarget, attempt: Attempt) => Promise<T>,
+    settleOnSuccess: boolean,
+    call: AttemptCall<T>,
   ): Promise<RoutedResult<T>> {
     const targets = this.targetsByAlias.get(alias);
     if (!targets) {
@@ -166,16 +202,15 @@ export class ModelRouter implements Router {
       if (!provider) {
         throw new Error(`Provider "${target.provider}" is not registered`);
       }
-      if (!this.breaker.tryAcquire(target)) {
-        failures.push({ provider: provider.id, model: target.model, kind: 'circuit_open' });
-        this.options.metrics.countUpstreamAttempt({
-          provider: provider.id,
-          outcome: 'circuit_open',
-        });
-        continue;
-      }
       try {
-        const result = await this.attemptTarget(provider, target, ctx, counter, call);
+        const result = await this.attemptTarget(
+          provider,
+          target,
+          ctx,
+          counter,
+          settleOnSuccess,
+          call,
+        );
         return {
           result,
           providerId: provider.id,
@@ -183,41 +218,66 @@ export class ModelRouter implements Router {
           attempts: counter.attempts,
         };
       } catch (error) {
+        if (error instanceof CircuitOpen) {
+          failures.push({ provider: provider.id, model: target.model, kind: 'circuit_open' });
+          this.options.metrics.countUpstreamAttempt({
+            provider: provider.id,
+            outcome: 'circuit_open',
+          });
+          continue;
+        }
         if (!(error instanceof UpstreamError)) throw error;
-        failures.push({
-          provider: provider.id,
-          model: target.model,
-          kind: error.kind,
-          ...(error.status === undefined ? {} : { status: error.status }),
-        });
+        failures.push(targetFailure(provider.id, target.model, error));
         if (!error.retryable) break;
       }
     }
     throw exhausted(failures, counter.attempts);
   }
 
-  // HANDOFF(routing): retry the same target on retryable UpstreamError kinds with exponential
-  // backoff and full jitter (this.options.random), honouring `retryAfterMs`, up to
-  // `resilience.maxRetries`, waiting with `sleep(this.options.clock, ms, ctx.signal)`.
-  // Phase 1 makes exactly one attempt per target.
+  /**
+   * Attempts one target up to `1 + maxRetries` times. Retries wait with full-jitter exponential
+   * backoff (at least the upstream's `retry-after`, at most `backoffMaxMs`) and stop early when
+   * the failure is not retryable, the client is gone, or the target's circuit has opened.
+   */
   private async attemptTarget<T>(
     provider: Provider,
     target: ModelTarget,
     ctx: CallContext,
     counter: { attempts: number },
-    call: (provider: Provider, target: ModelTarget, attempt: Attempt) => Promise<T>,
+    settleOnSuccess: boolean,
+    call: AttemptCall<T>,
   ): Promise<T> {
-    counter.attempts += 1;
-    return this.attemptOnce(provider, target, ctx, counter.attempts, call);
+    const { resilience, clock, random } = this.options;
+    let lastError: UpstreamError | undefined;
+    for (let retry = 0; ; retry++) {
+      const permit = this.breaker.tryAcquire(target);
+      if (!permit) throw lastError ?? new CircuitOpen();
+      counter.attempts += 1;
+      try {
+        return await this.attemptOnce(
+          { provider, target, permit },
+          ctx,
+          counter.attempts,
+          settleOnSuccess,
+          call,
+        );
+      } catch (error) {
+        if (!(error instanceof UpstreamError) || !error.retryable) throw error;
+        if (retry >= resilience.maxRetries) throw error;
+        lastError = error;
+        // Rejects with the client's reason if it disconnects while we wait.
+        await sleep(clock, backoffDelay(retry, resilience, random, error.retryAfterMs), ctx.signal);
+      }
+    }
   }
 
   /** One upstream call with its own timeout, span, metrics and circuit-breaker bookkeeping. */
   private attemptOnce<T>(
-    provider: Provider,
-    target: ModelTarget,
+    { provider, target, permit }: Pick<Attempt, 'provider' | 'target' | 'permit'>,
     ctx: CallContext,
     attemptNumber: number,
-    call: (provider: Provider, target: ModelTarget, attempt: Attempt) => Promise<T>,
+    settleOnSuccess: boolean,
+    call: AttemptCall<T>,
   ): Promise<T> {
     const attributes = {
       'gen_ai.system': provider.id,
@@ -225,31 +285,55 @@ export class ModelRouter implements Router {
       'gateway.attempt': attemptNumber,
     };
     return this.options.tracer.inSpan('gen_ai.upstream.attempt', attributes, async (span) => {
-      const attempt = this.startAttempt(ctx.signal);
+      const attempt = this.startAttempt(provider, target, permit, ctx.signal);
       try {
-        const result = await call(provider, target, attempt);
-        this.breaker.onSuccess(target);
-        this.options.metrics.countUpstreamAttempt({ provider: provider.id, outcome: 'success' });
+        const result = await call(attempt);
+        if (settleOnSuccess) this.settle(attempt, 'success');
         return result;
       } catch (error) {
         const failure = normalizeFailure(error, ctx.signal, attempt.signal);
-        if (failure instanceof UpstreamError) {
-          this.breaker.onFailure(target);
-          this.options.metrics.countUpstreamAttempt({
-            provider: provider.id,
-            outcome: failure.kind,
-          });
-          span.setAttributes({ 'error.type': failure.kind });
-        }
+        // Whatever the adapter left open under this attempt's signal is released now.
+        attempt.controller.abort();
+        this.settle(attempt, failure instanceof UpstreamError ? failure : 'no_verdict');
+        if (failure instanceof UpstreamError) span.setAttributes({ 'error.type': failure.kind });
         throw failure;
       }
     });
   }
 
-  private startAttempt(clientSignal: AbortSignal): Attempt {
+  /**
+   * Reports an attempt's outcome. Client aborts, bugs and `client` errors are no verdict on the
+   * target's health: they neither count towards opening the circuit nor close it, they only
+   * free a half-open probe slot.
+   */
+  private settle(attempt: Attempt, outcome: AttemptOutcome): void {
+    if (outcome === 'no_verdict') {
+      attempt.permit.release();
+      return;
+    }
+    const provider = attempt.provider.id;
+    if (outcome === 'success') {
+      attempt.permit.success();
+      this.options.metrics.countUpstreamAttempt({ provider, outcome: 'success' });
+      return;
+    }
+    if (outcome.kind === 'client') attempt.permit.release();
+    else attempt.permit.failure();
+    this.options.metrics.countUpstreamAttempt({ provider, outcome: outcome.kind });
+  }
+
+  private startAttempt(
+    provider: Provider,
+    target: ModelTarget,
+    permit: CircuitPermit,
+    clientSignal: AbortSignal,
+  ): Attempt {
     const controller = new AbortController();
     let cancelTimer: (() => void) | undefined;
     const attempt: Attempt = {
+      provider,
+      target,
+      permit,
       signal: AbortSignal.any([clientSignal, controller.signal]),
       controller,
       armTimeout: () => {
@@ -274,14 +358,13 @@ export class ModelRouter implements Router {
    */
   private async *continueStream(
     { iterator, first, attempt }: FirstChunk,
-    target: ModelTarget,
     ctx: CallContext,
   ): AsyncGenerator<ChatChunk> {
     let completed = false;
+    let settled = false;
     try {
       let next = first;
       while (!next.done) {
-        attempt.disarmTimeout();
         yield next.value;
         attempt.armTimeout();
         try {
@@ -289,26 +372,38 @@ export class ModelRouter implements Router {
         } catch (error) {
           const failure = normalizeFailure(error, ctx.signal, attempt.signal);
           if (!(failure instanceof UpstreamError)) throw failure;
-          this.breaker.onFailure(target);
-          this.options.metrics.countUpstreamAttempt({
-            provider: target.provider,
-            outcome: failure.kind,
-          });
+          settled = true;
+          this.settle(attempt, failure);
           const code = upstreamErrorCode([failure.kind]);
-          const cause: TargetFailure = { ...target, kind: failure.kind };
+          const cause = targetFailure(attempt.provider.id, attempt.target.model, failure);
           throw new GatewayError(code, UPSTREAM_MESSAGES[code], { cause: [cause] });
+        } finally {
+          attempt.disarmTimeout();
         }
       }
       completed = true;
+      settled = true;
+      this.settle(attempt, 'success');
     } finally {
       attempt.disarmTimeout();
+      // The consumer stopped early (client disconnect), the client aborted, or a bug surfaced.
+      if (!settled) this.settle(attempt, 'no_verdict');
       if (!completed) {
-        // The consumer stopped early (client disconnect) or the upstream failed: release it.
         attempt.controller.abort();
         await iterator.return?.().catch(() => undefined);
       }
     }
   }
+}
+
+function targetFailure(provider: string, model: string, error: UpstreamError): TargetFailure {
+  return {
+    provider,
+    model,
+    kind: error.kind,
+    ...(error.status === undefined ? {} : { status: error.status }),
+    detail: error.message,
+  };
 }
 
 /**

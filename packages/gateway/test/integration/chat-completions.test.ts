@@ -156,7 +156,8 @@ describe('POST /v1/chat/completions (non-streaming)', () => {
     expect(res.headers).toMatchObject({
       'x-gateway-provider': 'mock',
       'x-gateway-upstream-model': 'mock-1',
-      'x-gateway-attempts': '2',
+      // 1 + maxRetries (2) attempts on the failing target, then 1 on the fallback.
+      'x-gateway-attempts': '4',
     });
   });
 });
@@ -229,7 +230,7 @@ describe('POST /v1/chat/completions (streaming)', () => {
     gateway = createTestGateway();
     const res = await chat({ ...hello, model: 'fallback', stream: true });
     expect(res.statusCode).toBe(200);
-    expect(res.headers['x-gateway-attempts']).toBe('2');
+    expect(res.headers['x-gateway-attempts']).toBe('4');
     expect(parseSse(res.body).at(-1)).toBe('[DONE]');
   });
 
@@ -397,7 +398,7 @@ describe('error codes', () => {
     const error = expectEnvelope(res, 502, 'upstream_error');
     expect(error.message).toBe('The upstream provider returned an error.');
     expect(res.body).not.toContain('injected');
-    expect(res.headers['x-gateway-attempts']).toBe('1');
+    expect(res.headers['x-gateway-attempts']).toBe('3');
     expect(
       await metricValue(gateway.metrics, 'gateway_chat_requests_total', {
         model: 'broken',
