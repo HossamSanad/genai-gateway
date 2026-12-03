@@ -19,6 +19,10 @@ describe('PromMetrics', () => {
         'gateway_rate_limited_total',
         'gateway_content_filter_total',
         'gateway_pii_masked_total',
+        'gateway_limits_store_errors_total',
+        'gateway_http_requests_in_flight',
+        'gateway_chat_active_streams',
+        'gateway_build_info',
       ].sort(),
     );
   });

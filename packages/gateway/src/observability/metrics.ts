@@ -4,6 +4,15 @@ import type { Usage } from '../domain/index.js';
 export type CircuitStateValue = 'closed' | 'half_open' | 'open';
 export type RateLimitReason = 'rate_limit' | 'quota';
 export type FilterStage = 'input' | 'output';
+/** Limit-store operations, for `gateway_limits_store_errors_total{op}`. */
+export type LimitsStoreOp =
+  'rate_limit' | 'quota_check' | 'quota_reserve' | 'quota_settle' | 'connection';
+
+export interface BuildInfo {
+  version: string;
+  /** Source revision (git commit) or `unknown`. */
+  revision: string;
+}
 
 /**
  * The gateway's metrics, one method per metric so call sites cannot misspell names or labels.
@@ -36,6 +45,12 @@ export interface Metrics {
   countContentFilter(labels: { rule: string; action: 'block' | 'flag'; stage: FilterStage }): void;
   /** `gateway_pii_masked_total`. */
   countPiiMasked(labels: { entity: string }, count?: number): void;
+  /** `gateway_limits_store_errors_total`: failed or timed-out limit-store operations. */
+  countLimitsStoreError(labels: { op: LimitsStoreOp }): void;
+  /** `gateway_http_requests_in_flight` gauge. */
+  adjustRequestsInFlight(delta: 1 | -1): void;
+  /** `gateway_chat_active_streams` gauge: SSE responses currently open. */
+  adjustActiveStreams(delta: 1 | -1): void;
 
   readonly contentType: string;
   /** Prometheus text exposition of every registered metric. */
@@ -51,6 +66,8 @@ const CIRCUIT_STATE_VALUES: Record<CircuitStateValue, number> = {
 export interface PromMetricsOptions {
   /** Also export Node.js process metrics (event loop lag, heap, ...). Off in tests. */
   collectProcessMetrics?: boolean;
+  /** Exported as `gateway_build_info`. */
+  buildInfo?: BuildInfo;
 }
 
 export class PromMetrics implements Metrics {
@@ -66,6 +83,9 @@ export class PromMetrics implements Metrics {
   private readonly rateLimited: Counter<'tenant' | 'reason'>;
   private readonly contentFilter: Counter<'rule' | 'action' | 'stage'>;
   private readonly piiMasked: Counter<'entity'>;
+  private readonly limitsStoreErrors: Counter<'op'>;
+  private readonly requestsInFlight: Gauge;
+  private readonly activeStreams: Gauge;
 
   constructor(options: PromMetricsOptions = {}) {
     const registers = [this.registry];
@@ -134,6 +154,36 @@ export class PromMetrics implements Metrics {
       labelNames: ['entity'],
       registers,
     });
+    this.limitsStoreErrors = new Counter({
+      name: 'gateway_limits_store_errors_total',
+      help: 'Limit-store (rate limit / quota) operations that failed or timed out, by operation.',
+      labelNames: ['op'],
+      registers,
+    });
+    this.requestsInFlight = new Gauge({
+      name: 'gateway_http_requests_in_flight',
+      help: 'HTTP requests currently being handled.',
+      registers,
+    });
+    this.activeStreams = new Gauge({
+      name: 'gateway_chat_active_streams',
+      help: 'Streaming chat completions currently open.',
+      registers,
+    });
+    const buildInfo = new Gauge({
+      name: 'gateway_build_info',
+      help: 'Constant 1, labelled with the running build.',
+      labelNames: ['version', 'revision', 'nodejs_version'],
+      registers,
+    });
+    buildInfo.set(
+      {
+        version: options.buildInfo?.version ?? 'unknown',
+        revision: options.buildInfo?.revision ?? 'unknown',
+        nodejs_version: process.versions.node,
+      },
+      1,
+    );
   }
 
   get contentType(): string {
@@ -184,6 +234,18 @@ export class PromMetrics implements Metrics {
 
   countPiiMasked(labels: { entity: string }, count = 1): void {
     this.piiMasked.inc(labels, count);
+  }
+
+  countLimitsStoreError(labels: { op: LimitsStoreOp }): void {
+    this.limitsStoreErrors.inc(labels);
+  }
+
+  adjustRequestsInFlight(delta: 1 | -1): void {
+    this.requestsInFlight.inc(delta);
+  }
+
+  adjustActiveStreams(delta: 1 | -1): void {
+    this.activeStreams.inc(delta);
   }
 
   render(): Promise<string> {
