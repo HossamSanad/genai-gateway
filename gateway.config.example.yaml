@@ -1,0 +1,69 @@
+# Example gateway configuration. Runs with zero API keys: the only provider is the deterministic
+# mock. Start it with:
+#
+#   npm run build && GATEWAY_CONFIG=gateway.config.example.yaml npm start
+#
+# Values may reference environment variables as ${NAME} or ${NAME:-default}. Secrets are never
+# written here: providers name the variable that holds their key (apiKeyEnv).
+
+server:
+  host: ${HOST:-0.0.0.0}
+  port: ${PORT:-8080}
+  bodyLimitBytes: 1048576
+  shutdownGraceMs: 10000
+
+providers:
+  - id: mock
+    type: mock
+    latencyMs: 20
+    chunkDelayMs: 10
+  # A second mock that always fails, to demonstrate fallback (see the "resilient" alias).
+  - id: mock-flaky
+    type: mock
+    failRate: 1
+    failWith: server
+  # Real providers (adapters land in a later phase). Uncomment and export the key variable.
+  # - { id: openai, type: openai-compatible, baseUrl: https://api.openai.com/v1, apiKeyEnv: OPENAI_API_KEY }
+  # - { id: anthropic, type: anthropic, baseUrl: https://api.anthropic.com, apiKeyEnv: ANTHROPIC_API_KEY }
+
+models:
+  - alias: default
+    targets:
+      - { provider: mock, model: mock-1 }
+  - alias: resilient
+    targets:
+      - { provider: mock-flaky, model: mock-flaky-1 }
+      - { provider: mock, model: mock-1 }
+
+resilience:
+  timeoutMs: 30000
+  maxRetries: 2
+  backoffBaseMs: 200
+  backoffMaxMs: 5000
+  circuit: { failureThreshold: 5, cooldownMs: 30000 }
+
+templates:
+  - id: summarize
+    messages:
+      - { role: system, content: 'You summarize text in three bullet points.' }
+      - { role: user, content: '{{text}}' }
+
+contentFilter:
+  rules:
+    - id: no-secrets
+      pattern: 'BEGIN (RSA|EC|OPENSSH) PRIVATE KEY'
+      flags: i
+      action: block
+      applyTo: both
+
+tenants:
+  - id: demo
+    name: Demo tenant
+    # Demo key for local use only: gk_demo_local_development_only
+    #   curl -H 'Authorization: Bearer gk_demo_local_development_only' http://localhost:8080/v1/models
+    # Generate a real key and its hash with: npm run generate-api-key
+    apiKeyHashes: ['9a16888478cf57e06ad10c98a90fdab86f3b0923c8c2ebd2cd8f7373c7c7ac4a']
+    allowedModels: ['default', 'resilient']
+    rateLimit: { requestsPerMinute: 60 }
+    quota: { tokensPerDay: 200000 }
+    pipeline: { masking: true, contentFilter: true }
