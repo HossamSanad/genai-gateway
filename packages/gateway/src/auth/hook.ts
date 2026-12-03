@@ -16,7 +16,12 @@ declare module 'fastify' {
  */
 export function createAuthHook(authenticator: ApiKeyAuthenticator): onRequestHookHandler {
   return (request, _reply, done) => {
-    const apiKey = parseBearerToken(request.headers.authorization);
+    // Node keeps only the first of repeated Authorization headers; a proxy in front may use the
+    // last. Rather than guess which one the client meant, a repeated header is rejected.
+    const apiKey =
+      countHeader(request.raw.rawHeaders, 'authorization') > 1
+        ? undefined
+        : parseBearerToken(request.headers.authorization);
     const tenant = apiKey === undefined ? undefined : authenticator.authenticate(apiKey);
     if (!tenant) {
       done(new GatewayError('invalid_api_key', 'Missing or invalid API key.'));
@@ -25,4 +30,12 @@ export function createAuthHook(authenticator: ApiKeyAuthenticator): onRequestHoo
     request.tenant = tenant;
     done();
   };
+}
+
+function countHeader(rawHeaders: readonly string[], name: string): number {
+  let count = 0;
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    if (rawHeaders[i]?.toLowerCase() === name) count += 1;
+  }
+  return count;
 }

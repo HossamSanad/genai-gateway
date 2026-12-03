@@ -4,6 +4,7 @@ import {
   API_KEY_PREFIX,
   ApiKeyAuthenticator,
   generateApiKey,
+  MAX_API_KEY_LENGTH,
   hashApiKey,
   parseBearerToken,
 } from '../../src/auth/index.js';
@@ -44,6 +45,13 @@ describe('API keys', () => {
     ['Bearer a b', undefined],
     ['', undefined],
     [undefined, undefined],
+    ['Bearer gk_abc-_.~+/==', 'gk_abc-_.~+/=='],
+    ['Bearer "abc"', undefined],
+    ['Bearer abc,def', undefined],
+    ['Bearer a=b', undefined],
+    [`Bearer ${'a'.repeat(256)}`, 'a'.repeat(256)],
+    [`Bearer ${'a'.repeat(257)}`, undefined],
+    [`Bearer ${'a'.repeat(10_000)}`, undefined],
   ])('parses %j as %j', (header, token) => {
     expect(parseBearerToken(header)).toBe(token);
   });
@@ -66,6 +74,12 @@ describe('ApiKeyAuthenticator', () => {
     expect(authenticator.authenticate('key-a')).toBeUndefined();
     expect(authenticator.authenticate('')).toBeUndefined();
     expect(authenticator.authenticate(hashApiKey('key-b'))).toBeUndefined();
+  });
+
+  it('rejects keys longer than the maximum without hashing them', () => {
+    const long = 'k'.repeat(MAX_API_KEY_LENGTH + 1);
+    const withLongKey = new ApiKeyAuthenticator([tenantConfig('long', [long])]);
+    expect(withLongKey.authenticate(long)).toBeUndefined();
   });
 
   it('returns the tenant without key material', () => {

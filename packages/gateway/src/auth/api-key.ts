@@ -24,36 +24,47 @@ export function toTenant(config: TenantConfig): Tenant {
   };
 }
 
+/** Longest token accepted; generated keys are 46 characters. Bounds the work an attacker can cause. */
+export const MAX_API_KEY_LENGTH = 256;
+
+// RFC 6750 `b64token`; generated keys (`gk_` + base64url) are a subset.
+const BEARER = /^Bearer[ \t]+([A-Za-z0-9\-._~+/]+=*)[ \t]*$/i;
+
 /** Extracts the token from an `Authorization: Bearer <token>` header value. */
 export function parseBearerToken(header: string | undefined): string | undefined {
-  if (!header) return undefined;
-  const match = /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(header);
-  return match?.[1];
+  if (!header || header.length > MAX_API_KEY_LENGTH + 16) return undefined;
+  const token = BEARER.exec(header)?.[1];
+  return token !== undefined && token.length <= MAX_API_KEY_LENGTH ? token : undefined;
 }
 
 /**
- * Resolves an API key to its tenant. Only hashes are held in memory, and the presented key's
- * hash is compared against every stored hash in constant time, so neither the comparison nor
- * the position of a match leaks through timing.
+ * Resolves an API key to its tenant in constant time with respect to the number of tenants.
+ *
+ * Only hashes are held in memory. The presented key is hashed and looked up by its digest: the
+ * lookup's timing can only reveal something about the attacker's own digest, never about a stored
+ * key, because finding a key for a chosen digest means inverting SHA-256. The final comparison is
+ * still constant-time as defence in depth. Scanning every stored hash instead would make each
+ * unauthenticated request cost O(keys) comparisons.
  */
 export class ApiKeyAuthenticator {
-  private readonly entries: readonly { hash: Buffer; tenant: Tenant }[];
+  private readonly byHash: ReadonlyMap<string, { hash: Buffer; tenant: Tenant }>;
 
   constructor(tenants: readonly TenantConfig[]) {
-    this.entries = tenants.flatMap((config) => {
+    const entries = new Map<string, { hash: Buffer; tenant: Tenant }>();
+    for (const config of tenants) {
       const tenant = toTenant(config);
-      return config.apiKeyHashes.map((hex) => ({ hash: Buffer.from(hex, 'hex'), tenant }));
-    });
+      for (const hex of config.apiKeyHashes) {
+        entries.set(hex.toLowerCase(), { hash: Buffer.from(hex, 'hex'), tenant });
+      }
+    }
+    this.byHash = entries;
   }
 
   authenticate(apiKey: string): Tenant | undefined {
+    if (apiKey.length === 0 || apiKey.length > MAX_API_KEY_LENGTH) return undefined;
     const presented = createHash('sha256').update(apiKey, 'utf8').digest();
-    let found: Tenant | undefined;
-    for (const entry of this.entries) {
-      if (timingSafeEqual(presented, entry.hash) && found === undefined) {
-        found = entry.tenant;
-      }
-    }
-    return found;
+    const entry = this.byHash.get(presented.toString('hex'));
+    if (entry === undefined || !timingSafeEqual(presented, entry.hash)) return undefined;
+    return entry.tenant;
   }
 }
