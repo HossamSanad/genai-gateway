@@ -17,8 +17,9 @@ Goals
 - Multi-tenancy: per-tenant API keys, model allow-lists, rate limits and token quotas.
 - Safe by default: no prompt content in logs, hashed API keys, strict input validation.
 - Operable: Prometheus metrics, OpenTelemetry traces, structured logs, health probes.
-- Runs with zero external dependencies and zero API keys (deterministic mock provider), so CI and
-  local demos are fully reproducible.
+- Runs with zero external dependencies and zero API keys (deterministic mock provider, in-memory
+  limits), so tests and local demos are fully reproducible. Redis is optional, for limits shared
+  across replicas.
 
 Non-goals (documented, not built)
 
@@ -32,33 +33,31 @@ genai-gateway/
 ├── package.json                 npm workspaces root (Node >= 22.13, TypeScript strict, ESM)
 ├── tsconfig.base.json
 ├── eslint.config.js
+├── gateway.config.example.yaml  runnable example config (mock provider only, no keys needed)
+├── scripts/                     generate-api-key.mjs: prints a new key and its sha256 hash
 ├── packages/
-│   ├── gateway/                 @genai-gateway/server  — the service
-│   │   ├── src/
-│   │   │   ├── index.ts         process entry: load config, start server, graceful shutdown
-│   │   │   ├── app.ts           buildApp(deps): FastifyInstance — no side effects, used by tests
-│   │   │   ├── container.ts     buildDeps(config): wires concrete implementations
-│   │   │   ├── errors.ts        GatewayError + error codes + HTTP mapping
-│   │   │   ├── config/          zod schema, YAML loader, env interpolation
-│   │   │   ├── domain/          provider-neutral request/response/chunk/usage types
-│   │   │   ├── providers/       Provider interface, mock, openai-compatible, anthropic, registry
-│   │   │   ├── routing/         model alias resolution, retry, circuit breaker, fallback
-│   │   │   ├── pipeline/        PipelineModule interface, templating, masking, content filter
-│   │   │   ├── auth/            API-key authentication, tenant resolution
-│   │   │   ├── limits/          rate limiter (token bucket), token quota
-│   │   │   ├── observability/   logger, metrics, tracing
-│   │   │   └── routes/          chat-completions, models, health, metrics
-│   │   └── test/                unit + integration tests (vitest)
-│   └── sdk/                     @genai-gateway/sdk — typed client with streaming and retries
-├── examples/                    runnable usage examples built on the SDK
-├── deploy/                      docker-compose (gateway + Prometheus + Grafana), Kubernetes manifests
-├── .github/workflows/           ci, codeql, release
-├── Dockerfile
+│   └── gateway/                 @genai-gateway/server — the service
+│       ├── src/
+│       │   ├── index.ts         process entry: load config, start server(s), graceful shutdown
+│       │   ├── app.ts           buildApp(deps) / buildAdminApp(deps) — no side effects, used by tests
+│       │   ├── container.ts     buildDeps(config): wires concrete implementations, readiness
+│       │   ├── errors.ts        GatewayError + error codes + HTTP mapping, UpstreamError
+│       │   ├── config/          zod schema, YAML loader, env interpolation
+│       │   ├── domain/          provider-neutral request/response/chunk/usage types, clock
+│       │   ├── providers/       Provider interface, mock, openai-compatible, anthropic, SSE, registry
+│       │   ├── routing/         model alias resolution, retry, circuit breaker, fallback
+│       │   ├── pipeline/        PipelineModule interface, templating, masking, content filter
+│       │   ├── auth/            API-key authentication, tenant resolution
+│       │   ├── limits/          rate limiter and token quota: in-memory, Redis, failure policy
+│       │   ├── observability/   logger, metrics, tracing (no-op and OpenTelemetry)
+│       │   └── routes/          chat-completions, models, probes, metrics, lifecycle hooks
+│       └── test/                unit + integration tests (vitest)
 └── docs/
 ```
 
 Dependency rule: `routes → (auth, limits, pipeline, routing, observability) → providers → domain`.
-`domain` and `errors` import nothing from the rest of the app. Nothing imports from `routes`.
+`domain` and `errors` import nothing from the rest of the app. Only `app.ts` imports from
+`routes`.
 
 ## Technology
 
@@ -71,6 +70,7 @@ Dependency rule: `routes → (auth, limits, pipeline, routing, observability) �
 | Logging     | pino                                                    |
 | Metrics     | prom-client                                             |
 | Tracing     | OpenTelemetry API + OTLP/HTTP exporter (enabled by env) |
+| Limit store | in process, or Redis via ioredis                        |
 | Tests       | vitest, Fastify `inject`, local fake upstream servers   |
 | Lint/format | ESLint (typescript-eslint) + Prettier                   |
 
@@ -115,15 +115,25 @@ Non-streaming response (`200`), OpenAI shape:
 ```
 
 Streaming response (`stream: true`): `text/event-stream`, each event `data: <chat.completion.chunk JSON>\n\n`,
-the final chunk carries `finish_reason` and `usage`, then `data: [DONE]\n\n`.
+the final chunk carries `finish_reason` and `usage`, then `data: [DONE]\n\n`. When the output
+content filter ends the stream, `finish_reason` is `content_filter` and `usage` is what the tenant
+is charged (see "What is charged").
 If the stream fails after it has started, the last event is `data: <error envelope JSON>\n\n` (see
 Errors) and no `[DONE]` follows. If the client disconnects, the upstream request is aborted; the
 request is recorded with status `499` in logs and metrics.
 
-Response headers on every request: `x-request-id`; on chat completions additionally
-`x-gateway-provider`, `x-gateway-upstream-model`, `x-gateway-attempts`, and
-`x-ratelimit-limit` / `x-ratelimit-remaining` / `x-ratelimit-reset` (requests per minute, whole
-requests left, seconds until the bucket is full).
+Response headers:
+
+- Every response: `x-request-id` (a well-formed inbound `x-request-id` of up to 128 characters
+  `[A-Za-z0-9._:-]` is reused, otherwise a UUID), the security headers listed under Security,
+  and `x-trace-id` (the W3C trace id, equal to `traceId` in the access log) when tracing is on
+  and the route is traced (not on probes and `/metrics`).
+- Chat completions, once routed: `x-gateway-provider`, `x-gateway-upstream-model`,
+  `x-gateway-attempts`.
+- Chat completions, once the rate limit was checked: `x-ratelimit-limit` /
+  `x-ratelimit-remaining` / `x-ratelimit-reset` (requests per minute, whole requests left,
+  seconds until the bucket is full). They are omitted when the limit store was unreachable and
+  the request was admitted by the `fail-open` policy, since there are no real numbers to report.
 
 ### `GET /v1/models`
 
@@ -131,9 +141,18 @@ Lists the model aliases the calling tenant may use (OpenAI list shape).
 
 ### Operational routes (unauthenticated, intended for the cluster network)
 
-- `GET /healthz` — liveness, always `200` while the process is up.
-- `GET /readyz` — readiness, `503` while shutting down.
+- `GET /healthz` — liveness, always `200` `{"status":"ok"}` while the process is up.
+- `GET /readyz` — readiness. Body `{"status": "ready" | "starting" | "shutting_down", "checks": {...}}`,
+  `200` only when `ready`. `starting` (`503`) while a readiness check has not passed yet (with
+  `limits.store: redis`: until Redis has been reached once, see "Readiness policy");
+  `shutting_down` (`503`) from the moment SIGTERM/SIGINT is received. `checks` reports each
+  dependency's live state, e.g. `{"limitsStore":"up"}`; it is empty with the in-memory store.
 - `GET /metrics` — Prometheus exposition.
+
+By default these are served on the main port. With `server.adminPort` (and optionally
+`server.adminHost`, default `host`) they are served only by a separate listener on that port, and
+the main port answers them with `404 not_found`. On shutdown the admin listener closes after the
+main one, so probes keep reporting `shutting_down` while traffic drains.
 
 ### Errors
 
@@ -169,7 +188,10 @@ Every error uses one envelope and a stable machine-readable `code`:
 | 500  | `internal_error`       | `api_error`             | Anything else; message is generic, details logged                        |
 
 Authentication runs before the body is read, so an unauthenticated request gets `401` even if its
-body is invalid. Upstream errors also carry `x-gateway-attempts`.
+body is invalid. Upstream errors also carry `x-gateway-attempts`. `limits_unavailable` carries
+`retry-after: 1`. Two responses come from Node's HTTP server before the gateway sees the request
+and therefore have no envelope: `431` (request line and headers over `maxHeaderBytes`) and `408`
+(request not received within `headersTimeoutMs` / `requestTimeoutMs`).
 
 Provider error bodies are never passed through to the client.
 
@@ -177,17 +199,24 @@ Provider error bodies are never passed through to the client.
 
 ```
 request
-  → request id + access log + root span
-  → authenticate (API key → tenant)
+  → request id, security headers, root span (continues an inbound traceparent), x-trace-id
+  → authenticate (API key → tenant), before the body is read
   → validate body
   → authorize model alias for tenant
-  → rate limit + quota pre-check
+  → rate limit (token bucket)
+  → quota reserve: atomically admit and add the estimate (prompt + max_tokens or default)
   → pipeline input stage:  templating → masking → input filter
-  → router: resolve alias → targets; per target: circuit check → attempt with timeout → retry → fallback
-  → pipeline output stage: output filter → unmasking
-  → record usage against quota, emit metrics
-  → response
+  → router: resolve alias → targets; per target: circuit check → attempt with timeout → retry
+            → fallback (one CLIENT span per attempt, traceparent sent upstream)
+  → pipeline output stage: output filter → unmasking (per chunk when streaming)
+  → quota settle: replace the reservation with the charged usage (actual, or estimated when the
+    provider's usage never arrived); for a stream, when it ends; metrics
+  → response; access-log line (for a disconnected client, once usage is accounted)
 ```
+
+Every path settles the reservation exactly once: a request rejected after the reservation
+(template or input-filter error, routing error without output) settles to 0, which releases it.
+See "Rate limit and quota" for what is charged.
 
 ## Domain model (`src/domain`)
 
@@ -247,13 +276,13 @@ interface CallContext {
 - `anthropic` — `POST {baseUrl}/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`.
   Lifts system messages into the top-level `system` field and merges consecutive same-role turns;
   `max_tokens` is mandatory upstream, so the client's value is sent or else the provider's
-  `defaultMaxTokens` (config, default 4096);
-  `temperature` is clamped to Anthropic's 0..1. Streams are read by event type (`message_start`,
+  `defaultMaxTokens` (config, default 4096); `temperature` is clamped to Anthropic's 0..1.
+  Streams are read by event type (`message_start`,
   `content_block_delta` text deltas, `message_delta`, `message_stop`; `ping`, non-text deltas and
   unknown events are skipped); prompt tokens are `input_tokens` plus cache-write and cache-read
   tokens from `message_start`, completion tokens the cumulative `output_tokens` from
   `message_delta`. An `error` event mid-stream maps by its type (`overloaded_error`/`api_error` →
-  `server`, `rate_limit_error` → `rate_limited`, `authentication_error`/`permission_error` →
+  `server`, `rate_limit_error` → `rate_limited`, `timeout_error` → `timeout`, `authentication_error`/`permission_error` →
   `auth`, `not_found_error` → `not_found`, other request errors → `client`). A stream must end
   with `message_stop`.
 
@@ -321,7 +350,8 @@ A model alias maps to an ordered list of targets `{ provider, model }`.
   probe is let through while half-open, however many requests arrive concurrently; the probe's
   success closes the circuit, its failure re-opens it for another `cooldownMs`. Attempts hold a
   permit that is settled once: client aborts, `client` errors and bugs release it without a
-  verdict (they neither count as failures nor close the circuit), and a permit acquired before the
+  verdict (they neither count as failures nor close the circuit), every other `UpstreamError`
+  kind, `auth` and `not_found` included, counts as a failure, and a permit acquired before the
   circuit last changed state is ignored. Retrying stops as soon as the target's circuit opens.
   Every state change updates `gateway_circuit_state`.
 - Fallback to the next target when a target is exhausted, failed with a non-retryable but
@@ -559,7 +589,9 @@ On graceful shutdown the Redis connection is closed after the HTTP server has dr
   or `unmatched`, never the raw URL; `method` is a common method or `_OTHER`; `model` is a
   configured alias and is set only once the alias is authorized (unknown or forbidden names are
   reported as `none`); `tenant` exists only for authenticated tenants; `provider`, `rule` and
-  `entity` come from config or code; `outcome` is `success` or an error code.
+  `entity` come from config or code; `outcome` is `success`, an error code or
+  `client_disconnected` (`chat_requests_total`), or an `UpstreamError` kind or `circuit_open`
+  (`upstream_attempts_total`).
 - **Traces** — OpenTelemetry, enabled when `OTEL_EXPORTER_OTLP_ENDPOINT` (or
   `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set: OTLP/HTTP exporter behind a batch span processor,
   flushed on graceful shutdown; resource attributes `service.name` (`OTEL_SERVICE_NAME`, default
@@ -706,13 +738,17 @@ configured by the standard `OTEL_*` environment variables, not by the file.
 - Callers cannot opt out of tracing through `traceparent`: every request is sampled.
 - Content-filter patterns are operator-supplied; they are compiled at startup and input length is
   capped by the body limit. Regexes in the masking module are linear-time by construction.
-- Container runs as a non-root user on a minimal base image with a read-only root filesystem.
-- CI runs dependency audit, CodeQL, secret scanning and container image scanning.
 
 ## Testing strategy
 
 - Unit tests for every module with injected clock/random; no real timers, no network.
 - Adapter tests against local fake upstream HTTP servers that replay realistic provider responses,
-  including malformed SSE, mid-stream disconnects and error statuses.
-- Integration tests through `buildApp` + `inject` covering the full lifecycle and every error code.
-- Coverage thresholds enforced in CI.
+  including malformed SSE, mid-stream disconnects and error statuses; a fault-injection suite runs
+  real adapters against misbehaving upstreams through the router and the app.
+- Integration tests through `buildApp` + `inject` covering the full lifecycle and every error code,
+  and through a real listening server where client disconnects matter.
+- Limit-store tests run against a real Redis: `REDIS_URL` if set, otherwise a `redis-server` from
+  `PATH` spawned for the run (and killed after it); without either they are skipped and the suite
+  name says why. These tests use real time where Redis does (`TIME`, key expiry).
+- Coverage thresholds (lines/functions/statements 85 %, branches 80 %) are enforced by
+  `npm run test:coverage`.
