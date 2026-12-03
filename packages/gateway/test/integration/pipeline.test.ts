@@ -1,11 +1,18 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hashApiKey } from '../../src/auth/index.js';
 import type { MockProviderConfig } from '../../src/config/index.js';
-import type { ChatChunk, ChatRequest, ChatResponse } from '../../src/domain/index.js';
+import {
+  makeUsage,
+  type ChatChunk,
+  type ChatRequest,
+  type ChatResponse,
+} from '../../src/domain/index.js';
 import type { ErrorEnvelope } from '../../src/errors.js';
 import {
   MockProvider,
   ProviderRegistry,
+  estimatePromptTokens,
+  estimateTokens,
   type CallContext,
   type Provider,
 } from '../../src/providers/index.js';
@@ -23,10 +30,11 @@ import {
 const UNMASKED_KEY = 'gk_test_unmasked_key';
 const ECHO_PREFIX = 'This is a deterministic mock response from mock-1. You said: ';
 
-/** Delegates to the mock provider and records exactly what it was asked. */
+/** Delegates to the mock provider and records exactly what it was asked and what it streamed. */
 class RecordingProvider implements Provider {
   readonly id = 'mock';
   readonly requests: ChatRequest[] = [];
+  readonly streamedDeltas: string[] = [];
 
   constructor(private readonly inner: Provider) {}
 
@@ -35,9 +43,12 @@ class RecordingProvider implements Provider {
     return this.inner.chat(req, ctx);
   }
 
-  chatStream(req: ChatRequest, ctx: CallContext): AsyncIterable<ChatChunk> {
+  async *chatStream(req: ChatRequest, ctx: CallContext): AsyncIterable<ChatChunk> {
     this.requests.push(structuredClone(req));
-    return this.inner.chatStream(req, ctx);
+    for await (const chunk of this.inner.chatStream(req, ctx)) {
+      if (chunk.type === 'delta') this.streamedDeltas.push(chunk.content);
+      yield chunk;
+    }
   }
 }
 
@@ -77,12 +88,12 @@ afterEach(async () => {
   await gateway.app.close();
 });
 
-function start(): void {
+function start(inner?: Provider): void {
   const config = pipelineConfig();
   gateway = createTestGateway(config, (deps) => {
     const mockConfig = config.providers.find((p) => p.id === 'mock') as MockProviderConfig;
     provider = new RecordingProvider(
-      new MockProvider(mockConfig, { clock: deps.clock, random: () => 0 }),
+      inner ?? new MockProvider(mockConfig, { clock: deps.clock, random: () => 0 }),
     );
     return {
       ...deps,
@@ -262,11 +273,9 @@ describe('content filter through the gateway', () => {
     const { text, chunks, events } = streamed(res.body);
     expect(text).toBe(`${ECHO_PREFIX}please say `);
     expect(chunks.at(-1)?.choices[0]?.finish_reason).toBe('content_filter');
-    expect(chunks.at(-1)?.usage).toEqual({
-      prompt_tokens: 0,
-      completion_tokens: 0,
-      total_tokens: 0,
-    });
+    // Everything the upstream produced before the block, including the held-back and blocked
+    // text the client never saw.
+    expect(provider.streamedDeltas.join('')).toContain('PINEAPPLE');
     expect(events.at(-1)).toBe('[DONE]');
     expect(res.body).not.toContain('PINEAPPLE');
     expect(
@@ -276,6 +285,81 @@ describe('content filter through the gateway', () => {
         stage: 'output',
       }),
     ).toBe(1);
+  });
+
+  it.each([false, true])(
+    'charges nothing and releases the reservation when the input is blocked (stream: %s)',
+    async (stream) => {
+      start();
+      const settle = vi.spyOn(gateway.deps.quotaStore, 'settle');
+      expectFiltered(await chat('-----BEGIN RSA PRIVATE KEY-----', { stream }));
+      expect(provider.requests).toHaveLength(0);
+      expect(settle).toHaveBeenCalledOnce();
+      expect(settle.mock.calls[0]?.[1]).toBe(0);
+      expect((await gateway.deps.quotaStore.check('demo', 1_000_000)).used).toBe(0);
+    },
+  );
+
+  it('charges the provider-reported usage when non-streaming output is blocked', async () => {
+    start();
+    const content = 'please say PINEAPPLE now';
+    expectFiltered(await chat(content));
+    const promptTokens = estimatePromptTokens([{ role: 'user', content }]);
+    const completionTokens = estimateTokens(`${ECHO_PREFIX}${content}`);
+    expect((await gateway.deps.quotaStore.check('demo', 1_000_000)).used).toBe(
+      promptTokens + completionTokens,
+    );
+    const access = gateway.logs.find((l) => l.msg === 'request completed');
+    expect(access).toMatchObject({ status: 400, promptTokens, completionTokens });
+    expect(access?.usageEstimated).toBeUndefined();
+  });
+
+  it('charges the prompt plus everything generated before the block when a stream is cut', async () => {
+    start();
+    const content = 'please say PINEAPPLE now';
+    const res = await chat(content, { stream: true });
+    const { chunks } = streamed(res.body);
+    expect(chunks.at(-1)?.choices[0]?.finish_reason).toBe('content_filter');
+
+    const promptTokens = estimatePromptTokens([{ role: 'user', content }]);
+    const completionTokens = provider.streamedDeltas.reduce((n, d) => n + estimateTokens(d), 0);
+    // The upstream call was abandoned at the block, before the mock's final chunk.
+    expect(provider.streamedDeltas.join('')).not.toContain(' now');
+    expect(chunks.at(-1)?.usage).toEqual({
+      prompt_tokens: promptTokens,
+      completion_tokens: completionTokens,
+      total_tokens: promptTokens + completionTokens,
+    });
+    expect((await gateway.deps.quotaStore.check('demo', 1_000_000)).used).toBe(
+      promptTokens + completionTokens,
+    );
+    const access = gateway.logs.find((l) => l.msg === 'request completed');
+    expect(access).toMatchObject({ promptTokens, completionTokens, usageEstimated: true });
+  });
+
+  it('charges the upstream usage when the upstream itself ends a stream as content_filter', async () => {
+    const upstream: Provider = {
+      id: 'mock',
+      chat: () => Promise.reject(new Error('not used')),
+      // eslint-disable-next-line @typescript-eslint/require-await
+      async *chatStream() {
+        yield { type: 'delta', content: 'partial answer' };
+        yield { type: 'done', finishReason: 'content_filter', usage: makeUsage(7, 3) };
+      },
+    };
+    start(upstream);
+    const res = await chat('hello', { stream: true });
+    const { chunks, text } = streamed(res.body);
+    expect(text).toBe('partial answer');
+    expect(chunks.at(-1)?.choices[0]?.finish_reason).toBe('content_filter');
+    expect(chunks.at(-1)?.usage).toEqual({
+      prompt_tokens: 7,
+      completion_tokens: 3,
+      total_tokens: 10,
+    });
+    expect((await gateway.deps.quotaStore.check('demo', 1_000_000)).used).toBe(10);
+    const access = gateway.logs.find((l) => l.msg === 'request completed');
+    expect(access?.usageEstimated).toBeUndefined();
   });
 
   it.each([false, true])(

@@ -133,8 +133,10 @@ interface QuotaAccount {
   upstreamCalled: boolean;
   /** Estimated prompt tokens of the request as sent upstream. */
   promptTokens: number;
-  /** Estimated tokens of the completion content received so far (streaming). */
+  /** Estimated tokens of the completion content the upstream has produced so far (streaming). */
   streamedTokens: number;
+  /** Usage reported by the upstream's final stream chunk, once it has arrived. */
+  upstreamUsage?: Usage;
   settled: boolean;
 }
 
@@ -231,7 +233,7 @@ async function handle(exchange: Exchange): Promise<unknown> {
       { model: alias, provider: routed.providerId },
       (deps.clock.now() - ctx.startedAt) / 1000,
     );
-    const chunks = deps.pipeline.processStream(routed.result, pipelineCtx);
+    const chunks = deps.pipeline.processStream(meterUpstream(exchange, routed.result), pipelineCtx);
     const events = streamEvents(exchange, identity, chunks, callCtx.signal);
     exchange.streaming = true;
     // If the client leaves before the stream's first read, the stream body never runs.
@@ -268,15 +270,17 @@ function recordUsage({ deps, ctx, labels }: Exchange, usage: Usage, estimated = 
  *
  * - The provider reported usage: charge it.
  * - It did not, but the upstream was called and either content was produced or the client went
- *   away (cutting the call short): charge the estimated prompt plus the content received so far.
- *   Without this, disconnecting just before the final chunk would make every stream free.
+ *   away (cutting the call short): charge the estimated prompt plus the content the upstream sent
+ *   so far. Without this, disconnecting just before the final chunk would make every stream free.
  * - Otherwise (rejected before the upstream, or the upstream failed without output): charge 0.
  */
 async function settleQuota(exchange: Exchange, clientGone: boolean): Promise<void> {
   const { deps, ctx, quota } = exchange;
   if (quota.settled || !quota.reservation) return;
   quota.settled = true;
-  if (!ctx.usage && quota.upstreamCalled && (clientGone || quota.streamedTokens > 0)) {
+  if (!ctx.usage && quota.upstreamUsage) {
+    recordUsage(exchange, quota.upstreamUsage);
+  } else if (!ctx.usage && quota.upstreamCalled && (clientGone || quota.streamedTokens > 0)) {
     recordUsage(exchange, makeUsage(quota.promptTokens, quota.streamedTokens), true);
   }
   try {
@@ -284,6 +288,21 @@ async function settleQuota(exchange: Exchange, clientGone: boolean): Promise<voi
   } catch (error) {
     // The response is already decided; a failed settlement must not change or mask it.
     exchange.request.log.warn({ err: error }, 'quota settlement failed');
+  }
+}
+
+/**
+ * Measures the upstream stream before the pipeline sees it, so that the quota can be charged for
+ * everything the upstream generated, including text the output filter held back or blocked.
+ */
+async function* meterUpstream(
+  { quota }: Exchange,
+  chunks: AsyncIterable<ChatChunk>,
+): AsyncGenerator<ChatChunk> {
+  for await (const chunk of chunks) {
+    if (chunk.type === 'delta') quota.streamedTokens += estimateTokens(chunk.content);
+    else quota.upstreamUsage = chunk.usage;
+    yield chunk;
   }
 }
 
@@ -313,15 +332,17 @@ async function* streamEvents(
       const role = first ? ({ role: 'assistant' } as const) : {};
       first = false;
       if (chunk.type === 'delta') {
-        quota.streamedTokens += estimateTokens(chunk.content);
         yield sseEvent(toChunk(identity, { ...role, content: chunk.content }));
         continue;
       }
       ctx.finishReason = chunk.finishReason;
-      recordUsage(exchange, chunk.usage);
+      // Without the upstream's final usage, the output filter cut the stream short: charge what
+      // the upstream generated up to that point, as for a disconnect.
+      const usage = quota.upstreamUsage ?? makeUsage(quota.promptTokens, quota.streamedTokens);
+      recordUsage(exchange, usage, quota.upstreamUsage === undefined);
       await settleQuota(exchange, false);
       countOutcome('success');
-      yield sseEvent(toChunk(identity, role, chunk));
+      yield sseEvent(toChunk(identity, role, { finishReason: chunk.finishReason, usage }));
       yield SSE_DONE;
       return;
     }

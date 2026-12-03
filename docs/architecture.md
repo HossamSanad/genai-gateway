@@ -387,9 +387,13 @@ enabled per tenant through the tenant's `pipeline` switch of the same name (`mas
     lookahead) are evaluated against the text received so far and can fire earlier than on the
     complete text. A `flag` rule is counted at most once per stream. Both sizes are constructor
     options of `ContentFilterModule`; larger hold-backs delay every token by that many characters.
-  - _Usage on a blocked stream._ Provider usage only arrives at the end of a stream, so the
-    `content_filter` `done` chunk reports zero usage and the request is not charged to the quota,
-    like a client disconnect. A blocked non-streaming response is not charged either.
+  - _Usage of blocked output._ The provider generated (and bills) the blocked text, so the tenant
+    is charged for it (see "What is charged"). A blocked non-streaming response is charged the
+    provider's reported usage. A blocked stream is abandoned before the provider's final usage
+    arrives, so it is charged the estimated prompt plus the tokens of everything the upstream sent
+    up to the block, including held-back and blocked text the client never saw; the final
+    `content_filter` chunk reports that usage. A blocked input never reaches the provider and
+    costs nothing.
 - **Ordering of masking and filtering.** Inbound `templating → masking → contentFilter`, outbound
   the reverse: the output filter sees the provider's output before unmasking. Both filter stages
   therefore evaluate exactly what crosses the provider boundary (placeholders, not raw PII): the
@@ -459,12 +463,16 @@ request to the counter; when the request ends, the estimate is replaced by actua
   replicas whose clocks differ by `s` seconds may count up to `s` seconds of traffic around
   midnight against different days.
 
-**What is charged.** The provider's reported usage. When it never arrives (the client disconnects
-mid-stream, or the stream fails after content was sent), the charge is the estimated prompt tokens
-plus the tokens of the content received so far, and the access log says `usageEstimated: true`.
-Without this, disconnecting just before the final chunk would make every stream free. A client
-that disconnects before a non-streamed reply is charged the prompt. A request rejected before the
-upstream call, or whose upstream failed without output, is charged 0.
+**What is charged.** The provider's reported usage, also when the output filter then blocks the
+response. When it never arrives (the client disconnects mid-stream, the stream fails after content
+was received, or the output filter cuts the stream short), the charge is the estimated prompt
+tokens plus the estimated tokens of all content the upstream has sent so far (measured before the
+pipeline, so text held back or blocked by the filter counts), and the access log says
+`usageEstimated: true`. Without this, disconnecting just before the final chunk, or provoking an
+output-filter block, would make a stream free. A client that disconnects before a non-streamed
+reply is charged the prompt. A request rejected before the upstream call (validation, limits,
+template or input-filter errors), or whose upstream failed without output, is charged 0: its
+reservation is released.
 
 ### When the limit store fails
 
