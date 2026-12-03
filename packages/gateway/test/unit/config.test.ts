@@ -171,6 +171,28 @@ templates:
     );
   });
 
+  it('defaults anthropic defaultMaxTokens to 4096 and validates it', () => {
+    const withAnthropic = (extra: Record<string, unknown>) => {
+      const raw = rawTestConfig();
+      (raw.providers as Record<string, unknown>[]).push({
+        id: 'claude',
+        type: 'anthropic',
+        apiKeyEnv: 'ANTHROPIC_API_KEY',
+        ...extra,
+      });
+      return raw;
+    };
+    const find = (raw: Record<string, unknown>) =>
+      parseConfig(raw, {}).providers.find((p) => p.id === 'claude');
+    expect(find(withAnthropic({}))).toMatchObject({ defaultMaxTokens: 4096 });
+    expect(find(withAnthropic({ defaultMaxTokens: 1024 }))).toMatchObject({
+      defaultMaxTokens: 1024,
+    });
+    expect(problemsOf(() => parseConfig(withAnthropic({ defaultMaxTokens: 0 }), {}))).toEqual([
+      expect.stringMatching(/^providers\[\d+\]\.defaultMaxTokens: /),
+    ]);
+  });
+
   it('requires backoffMaxMs >= backoffBaseMs', () => {
     const raw = { ...rawTestConfig(), resilience: { backoffBaseMs: 500, backoffMaxMs: 100 } };
     expect(problemsOf(() => parseConfig(raw, {}))).toEqual([

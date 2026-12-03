@@ -1,11 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatChunk, ChatRequest } from '../../src/domain/index.js';
 import { UpstreamError } from '../../src/errors.js';
-import {
-  ANTHROPIC_VERSION,
-  DEFAULT_ANTHROPIC_MAX_TOKENS,
-  toAnthropicMessages,
-} from '../../src/providers/anthropic.js';
+import { ANTHROPIC_VERSION, toAnthropicMessages } from '../../src/providers/anthropic.js';
 import {
   AnthropicProvider,
   estimatePromptTokens,
@@ -22,9 +18,15 @@ const closeUpstream = async () => {
   await upstream.close();
 };
 
-function provider() {
+function provider(defaultMaxTokens = 4096) {
   return new AnthropicProvider(
-    { id: 'claude', type: 'anthropic', baseUrl: upstream.url, apiKeyEnv: 'ANTHROPIC_API_KEY' },
+    {
+      id: 'claude',
+      type: 'anthropic',
+      baseUrl: upstream.url,
+      apiKeyEnv: 'ANTHROPIC_API_KEY',
+      defaultMaxTokens,
+    },
     API_KEY,
     { fetch: globalThis.fetch, clock: new ManualClock() },
   );
@@ -140,7 +142,7 @@ describe('AnthropicProvider.chat', () => {
     expect(sent?.headers.authorization).toBeUndefined();
     expect(sent?.body).toEqual({
       model: 'claude-sonnet-4-5',
-      max_tokens: DEFAULT_ANTHROPIC_MAX_TOKENS,
+      max_tokens: 4096,
       system: 'Be brief.',
       messages: [{ role: 'user', content: 'Say hi' }],
       // Clamped from 1.5: Anthropic's range is 0..1.
@@ -172,6 +174,21 @@ describe('AnthropicProvider.chat', () => {
       usage: { promptTokens: 125, completionTokens: 7, totalTokens: 132 },
     });
     expect(upstream.requests[0]?.body).toMatchObject({ max_tokens: 7 });
+  });
+
+  it('sends the configured defaultMaxTokens when the client sets none', async () => {
+    upstream = await FakeUpstream.start(
+      json(200, {
+        content: [{ type: 'text', text: 'ok' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+      }),
+    );
+    await provider(256).chat(req, ctx());
+    await provider(256).chat({ ...req, maxTokens: 9 }, ctx());
+    expect(upstream.requests.map((r) => (r.body as { max_tokens: number }).max_tokens)).toEqual([
+      256, 9,
+    ]);
   });
 
   it.each([

@@ -22,8 +22,6 @@ import type { CallContext, Provider } from './provider.js';
 import { estimatePromptTokens, estimateTokens } from './tokens.js';
 
 export const ANTHROPIC_VERSION = '2023-06-01';
-/** `max_tokens` is mandatory upstream; used when the client did not set one. */
-export const DEFAULT_ANTHROPIC_MAX_TOKENS = 4096;
 
 const usageSchema = z.object({
   input_tokens: z.number().int().min(0).nullish(),
@@ -178,7 +176,7 @@ export class AnthropicProvider implements Provider {
       },
       body: {
         model: req.model,
-        max_tokens: req.maxTokens ?? DEFAULT_ANTHROPIC_MAX_TOKENS,
+        max_tokens: req.maxTokens ?? this.config.defaultMaxTokens,
         ...(system === undefined ? {} : { system }),
         messages,
         // Anthropic accepts 0..1 where the OpenAI-shaped API accepts 0..2.

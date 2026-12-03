@@ -91,6 +91,8 @@ const anthropicProviderSchema = z.strictObject({
   type: z.literal('anthropic'),
   baseUrl: httpUrl.default('https://api.anthropic.com'),
   apiKeyEnv: envVarName,
+  /** Sent as `max_tokens` (mandatory upstream) when the client sets none. */
+  defaultMaxTokens: int(1).default(4096),
 });
 
 const providerSchema = z.discriminatedUnion('type', [

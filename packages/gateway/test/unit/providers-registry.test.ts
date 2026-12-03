@@ -22,6 +22,7 @@ const configs: ProviderConfig[] = [
     type: 'anthropic',
     baseUrl: 'https://api.anthropic.com',
     apiKeyEnv: 'ANTHROPIC_API_KEY',
+    defaultMaxTokens: 4096,
   },
 ];
 

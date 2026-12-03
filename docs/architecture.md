@@ -246,7 +246,8 @@ interface CallContext {
   vLLM builds) it is estimated with the mock's deterministic tokenizer, so quotas still apply.
 - `anthropic` — `POST {baseUrl}/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`.
   Lifts system messages into the top-level `system` field and merges consecutive same-role turns;
-  `max_tokens` is mandatory upstream, so the client's value is sent or else a default of 4096;
+  `max_tokens` is mandatory upstream, so the client's value is sent or else the provider's
+  `defaultMaxTokens` (config, default 4096);
   `temperature` is clamped to Anthropic's 0..1. Streams are read by event type (`message_start`,
   `content_block_delta` text deltas, `message_delta`, `message_stop`; `ping`, non-text deltas and
   unknown events are skipped); prompt tokens are `input_tokens` plus cache-write and cache-read
@@ -625,6 +626,7 @@ providers:
       type: anthropic,
       baseUrl: https://api.anthropic.com,
       apiKeyEnv: ANTHROPIC_API_KEY,
+      defaultMaxTokens: 4096, # sent as max_tokens when the request sets none
     }
 models:
   - alias: default

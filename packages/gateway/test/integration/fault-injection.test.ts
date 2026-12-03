@@ -131,6 +131,7 @@ const anthropic = (u: FakeUpstream): ProviderConfig => ({
   type: 'anthropic',
   baseUrl: u.url,
   apiKeyEnv: 'ANTHROPIC_API_KEY',
+  defaultMaxTokens: 4096,
 });
 
 const req: ChatRequest = { model: 'x', messages: [{ role: 'user', content: 'hello' }] };
