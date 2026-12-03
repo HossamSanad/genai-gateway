@@ -432,13 +432,17 @@ describe('error codes', () => {
   });
 
   it('500 internal_error with a generic message; details only in the log', async () => {
-    gateway = createTestGateway();
-    const res = await chat({ ...hello, model: 'unimplemented' });
+    const bug = (): Promise<never> => Promise.reject(new TypeError('adapter bug: detail'));
+    gateway = createTestGateway(undefined, (deps) => ({
+      ...deps,
+      router: { hasAlias: () => true, chat: bug, chatStream: bug },
+    }));
+    const res = await chat(hello);
     const error = expectEnvelope(res, 500, 'internal_error');
     expect(error.message).toBe('An internal error occurred.');
-    expect(res.body).not.toContain('not implemented');
+    expect(res.body).not.toContain('adapter bug');
     const logged = gateway.logs.find((l) => l.msg === 'request failed');
-    expect(JSON.stringify(logged)).toContain('is not implemented yet');
+    expect(JSON.stringify(logged)).toContain('adapter bug: detail');
   });
 
   it('applies the body limit from config', async () => {

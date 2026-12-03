@@ -240,14 +240,44 @@ interface CallContext {
 - `mock` — deterministic, no network. Echo-style output derived from the input, configurable
   latency, and failure injection (`failRate`, `failWith`) so resilience paths are testable and
   demoable. Token usage is estimated with a simple deterministic tokenizer.
-- `openai-compatible` — `POST {baseUrl}/chat/completions`. Covers OpenAI, Ollama, vLLM, LM Studio
-  and other compatible servers. Parses SSE for streaming; requests `stream_options.include_usage`.
-- `anthropic` — `POST {baseUrl}/v1/messages`. Lifts system messages into the top-level `system`
-  field, maps stop reasons, parses Anthropic's SSE event types.
+- `openai-compatible` — `POST {baseUrl}/chat/completions`, `Authorization: Bearer` only when a key
+  is configured. Covers OpenAI, Ollama, vLLM, LM Studio and other compatible servers. Streams
+  request `stream_options.include_usage`; a stream must end with `data: [DONE]`, and an `error`
+  object inside the stream is a `server` failure. When the upstream omits `usage` (some Ollama and
+  vLLM builds) it is estimated with the mock's deterministic tokenizer, so quotas still apply.
+- `anthropic` — `POST {baseUrl}/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`.
+  Lifts system messages into the top-level `system` field and merges consecutive same-role turns;
+  `max_tokens` is mandatory upstream, so the client's value is sent or else a default of 4096;
+  `temperature` is clamped to Anthropic's 0..1. Streams are read by event type (`message_start`,
+  `content_block_delta` text deltas, `message_delta`, `message_stop`; `ping`, non-text deltas and
+  unknown events are skipped); prompt tokens are `input_tokens` plus cache-write and cache-read
+  tokens from `message_start`, completion tokens the cumulative `output_tokens` from
+  `message_delta`. An `error` event mid-stream maps by its type (`overloaded_error`/`api_error` →
+  `server`, `rate_limit_error` → `rate_limited`, request errors → `client`). A stream must end
+  with `message_stop`.
 
 Adapters throw `UpstreamError { kind: 'timeout' | 'network' | 'rate_limited' | 'server' | 'client', status?, retryAfterMs? }`.
 `client` (4xx other than 408/429) is not retryable and not eligible for fallback, because the same
-request would fail everywhere.
+request would fail everywhere. Shared HTTP handling (`http.ts`, `sse.ts`):
+
+- Status → kind via `upstreamKindForStatus` (so Anthropic's `529` is a retryable `server`).
+  `retry-after-ms`, then `retry-after` as delta-seconds or an HTTP-date (resolved on the injected
+  clock), becomes `retryAfterMs`. Redirects are not followed.
+- An abort of `ctx.signal` is rethrown as the signal's own reason, so the router can tell a client
+  disconnect from its attempt timeout. Other transport failures are `network`, except undici's
+  connect/headers/body timeouts, which are `timeout`. A connection lost mid-body is `network`; a
+  stream that ends cleanly without its terminator, malformed JSON, or an unexpected payload shape
+  is `server`.
+- Upstream error bodies never reach the client. At most 4 KiB is read to build a summary
+  (provider error type/code and message, whitespace-collapsed, credential-like tokens and the
+  configured key redacted, truncated to 200 characters) that goes into the `UpstreamError`
+  message, which only operator logs see.
+- The SSE parser is incremental over bytes: chunk boundaries may fall inside a UTF-8 sequence or a
+  `\r\n`; `\n`, `\r\n` and `\r` line endings, multi-line `data`, comments, `event`/`id` fields
+  and a final event without a trailing blank line are handled. One pending event over 1 MiB (or a
+  non-streamed body over 8 MiB) fails as `server` instead of growing memory.
+- Every early exit (consumer stops, parse error, abort) cancels the response body, which closes
+  the upstream connection.
 
 API keys come only from the environment variable named in config (`apiKeyEnv`), never from the
 config file and never from a request.
@@ -257,14 +287,28 @@ config file and never from a request.
 A model alias maps to an ordered list of targets `{ provider, model }`.
 
 - Per attempt timeout (`timeoutMs`), implemented with `AbortSignal.any([client, timeout])`. For
-  streams it bounds the time to the first chunk and then acts as an idle timeout between chunks.
-- Retry on the same target for retryable kinds, exponential backoff with full jitter, honouring
-  upstream `retry-after`, up to `maxRetries`.
-- Circuit breaker per target: `closed → open` after `failureThreshold` consecutive failures,
-  `open → half-open` after `cooldownMs`, a single probe decides `closed` or `open` again.
+  streams it bounds the time to the first chunk and then acts as an idle timeout between chunks:
+  the timer runs only while the router waits on the upstream, never while the consumer holds a
+  chunk, so a slow client cannot cause an upstream timeout.
+- Retry on the same target for retryable kinds, up to `maxRetries` (so at most `1 + maxRetries`
+  attempts per target). Retry `n` (from 0) waits `random() * min(backoffMaxMs, backoffBaseMs * 2^n)`
+  (full jitter), raised to at least the upstream `retry-after` and capped at `backoffMaxMs`. The
+  wait is on the injected clock and ends immediately, with no further attempt, if the client
+  disconnects.
+- Circuit breaker per target (`provider`, `model`): `closed → open` after `failureThreshold`
+  consecutive failures, `open → half-open` on the first request after `cooldownMs`, and exactly one
+  probe is let through while half-open, however many requests arrive concurrently; the probe's
+  success closes the circuit, its failure re-opens it for another `cooldownMs`. Attempts hold a
+  permit that is settled once: client aborts, `client` errors and bugs release it without a
+  verdict (they neither count as failures nor close the circuit), and a permit acquired before the
+  circuit last changed state is ignored. Retrying stops as soon as the target's circuit opens.
+  Every state change updates `gateway_circuit_state`.
 - Fallback to the next target when a target is exhausted or its circuit is open.
 - Streaming: retry and fallback are only possible **before the first chunk is sent to the
-  client**. After that, a failure terminates the stream with an SSE error event.
+  client**. After that, a failure terminates the stream with an SSE error event. A streamed
+  attempt is settled (breaker and `upstream_attempts_total`) once, when the stream ends.
+- When all targets fail, the routing error's `cause` lists one log-safe summary per target
+  (`provider`, `model`, `kind`, `status`, and the adapter's message as `detail`).
 - The clock and the random source are injected so every one of these behaviours is unit-tested
   deterministically without sleeping.
 

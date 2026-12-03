@@ -45,6 +45,8 @@ describe('createProviderRegistry', () => {
     expect(anthropic).toBeInstanceOf(AnthropicProvider);
     expect(anthropic.apiKey).toBe('sk-a');
     expect(anthropic.deps.fetch).toBe(fetchStub);
+    expect(anthropic.deps.clock).toBe(systemClock);
+    expect(local.deps.clock).toBe(systemClock);
     expect(registry.get('nope')).toBeUndefined();
   });
 
@@ -65,25 +67,5 @@ describe('createProviderRegistry', () => {
         'providers[3].apiKeyEnv: environment variable ANTHROPIC_API_KEY is not set',
       ]);
     }
-  });
-});
-
-describe('unimplemented HTTP adapters (Phase 1)', () => {
-  const registry = createProviderRegistry(configs, {
-    env: { OPENAI_API_KEY: 'k', ANTHROPIC_API_KEY: 'k' },
-    clock: systemClock,
-    random: () => 0,
-    fetch: fetchStub,
-  });
-  const ctx = { signal: new AbortController().signal, requestId: 'r' };
-  const req = { model: 'x', messages: [] };
-
-  it.each(['openai', 'anthropic'])('%s rejects clearly for chat and chatStream', async (id) => {
-    const provider = registry.get(id);
-    if (!provider) throw new Error('missing');
-    await expect(provider.chat(req, ctx)).rejects.toThrow(/is not implemented yet/);
-    await expect(provider.chatStream(req, ctx)[Symbol.asyncIterator]().next()).rejects.toThrow(
-      /is not implemented yet/,
-    );
   });
 });

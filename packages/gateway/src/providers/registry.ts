@@ -51,10 +51,12 @@ export function createProviderRegistry(
       case 'openai-compatible':
         return new OpenAiCompatibleProvider(config, secret(index, config.apiKeyEnv), {
           fetch: deps.fetch,
+          clock: deps.clock,
         });
       case 'anthropic':
         return new AnthropicProvider(config, secret(index, config.apiKeyEnv) ?? '', {
           fetch: deps.fetch,
+          clock: deps.clock,
         });
     }
   });
