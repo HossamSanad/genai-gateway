@@ -1,8 +1,10 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
     include: ['test/**/*.test.ts'],
+    // Agent worktrees under .claude/ hold other checkouts of this repo.
+    exclude: [...configDefaults.exclude, '**/.claude/**'],
     environment: 'node',
     // Starts (or finds) the real Redis used by the limit-store tests.
     globalSetup: ['test/helpers/redis-global-setup.ts'],
