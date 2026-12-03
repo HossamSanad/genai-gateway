@@ -280,25 +280,32 @@ export class ModelRouter implements Router {
     call: AttemptCall<T>,
   ): Promise<T> {
     const attributes = {
-      'gen_ai.system': provider.id,
+      'gen_ai.operation.name': 'chat',
+      'gen_ai.provider.name': provider.id,
       'gen_ai.request.model': target.model,
       'gateway.attempt': attemptNumber,
     };
-    return this.options.tracer.inSpan('gen_ai.upstream.attempt', attributes, async (span) => {
-      const attempt = this.startAttempt(provider, target, permit, ctx.signal);
-      try {
-        const result = await call(attempt);
-        if (settleOnSuccess) this.settle(attempt, 'success');
-        return result;
-      } catch (error) {
-        const failure = normalizeFailure(error, ctx.signal, attempt.signal);
-        // Whatever the adapter left open under this attempt's signal is released now.
-        attempt.controller.abort();
-        this.settle(attempt, failure instanceof UpstreamError ? failure : 'no_verdict');
-        if (failure instanceof UpstreamError) span.setAttributes({ 'error.type': failure.kind });
-        throw failure;
-      }
-    });
+    const name = `chat ${target.model}`;
+    return this.options.tracer.inSpan(
+      name,
+      attributes,
+      async (span) => {
+        const attempt = this.startAttempt(provider, target, permit, ctx.signal);
+        try {
+          const result = await call(attempt);
+          if (settleOnSuccess) this.settle(attempt, 'success');
+          return result;
+        } catch (error) {
+          const failure = normalizeFailure(error, ctx.signal, attempt.signal);
+          // Whatever the adapter left open under this attempt's signal is released now.
+          attempt.controller.abort();
+          this.settle(attempt, failure instanceof UpstreamError ? failure : 'no_verdict');
+          if (failure instanceof UpstreamError) span.setAttributes({ 'error.type': failure.kind });
+          throw failure;
+        }
+      },
+      { kind: 'client' },
+    );
   }
 
   /**

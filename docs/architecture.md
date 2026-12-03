@@ -535,6 +535,10 @@ On graceful shutdown the Redis connection is closed after the HTTP server has dr
   its own context manager and propagator instead of registering OpenTelemetry globals.
   - Span tree: one `SERVER` span per request (e.g. `POST /v1/chat/completions`; probes and
     `/metrics` are not traced) with child spans per pipeline module and per upstream attempt.
+  - Upstream-attempt spans are `CLIENT` spans named `chat {upstream model}` with
+    `gen_ai.operation.name` (`chat`), `gen_ai.provider.name` (the provider id),
+    `gen_ai.request.model` (the upstream model) and `gateway.attempt` (1-based, across retries
+    and fallback). A streamed attempt's span ends when its first chunk arrives.
   - The root span carries `http.request.method`, `http.route`, `http.response.status_code`,
     `tenant.id`, `gateway.request_id`, and for chat requests `gen_ai.operation.name` (`chat`),
     `gen_ai.request.model` (the alias), `gen_ai.response.model` (the upstream model),

@@ -1,4 +1,4 @@
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SpanKind, SpanStatusCode } from '@opentelemetry/api';
 import {
@@ -8,8 +8,6 @@ import {
 } from '@opentelemetry/sdk-trace';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildDeps } from '../../src/container.js';
-import type { ChatChunk, ChatRequest, ChatResponse } from '../../src/domain/index.js';
-import { makeUsage } from '../../src/domain/index.js';
 import {
   NoopTracer,
   OtelTracer,
@@ -17,8 +15,6 @@ import {
   createOtlpTracer,
   withTracePropagation,
 } from '../../src/observability/index.js';
-import { ProviderRegistry, type CallContext, type Provider } from '../../src/providers/index.js';
-import { ModelRouter } from '../../src/routing/index.js';
 import {
   DEMO_KEY,
   auth,
@@ -26,7 +22,9 @@ import {
   parseSse,
   testConfig,
   type TestGateway,
+  rawTestConfig,
 } from '../helpers/fixtures.js';
+import { FakeUpstream, json } from '../helpers/fake-upstream.js';
 
 const SECRET_PROMPT = 'Hello gateway, my card is 4111 1111 1111 1111';
 const buildInfo = { version: '0.0.0-test', revision: 'unknown' };
@@ -35,8 +33,10 @@ let gateway: TestGateway | undefined;
 let exporter: InMemorySpanExporter;
 let tracer: OtelTracer | undefined;
 const servers: Server[] = [];
+const fakeUpstreams: FakeUpstream[] = [];
 
 afterEach(async () => {
+  await Promise.all(fakeUpstreams.splice(0).map((u) => u.close()));
   await gateway?.app.close();
   await tracer?.shutdown();
   gateway = undefined;
@@ -98,7 +98,7 @@ function expectFlatTree(root: ReadableSpan): ReadableSpan[] {
 
 function attempts(): ReadableSpan[] {
   return spans()
-    .filter((s) => s.name === 'gen_ai.upstream.attempt')
+    .filter((s) => s.kind === SpanKind.CLIENT)
     .sort(
       (a, b) => Number(a.attributes['gateway.attempt']) - Number(b.attributes['gateway.attempt']),
     );
@@ -149,13 +149,22 @@ describe('OpenTelemetry tracing', () => {
       'service.version': '0.0.0-test',
     });
 
-    const children = expectFlatTree(root);
-    expect(children.map((s) => s.name)).toEqual(
-      expect.arrayContaining(['gen_ai.upstream.attempt']),
-    );
+    expectFlatTree(root);
     // The failing target is retried (maxRetries 2) before the router falls back.
     const all = attempts();
-    expect(all).toHaveLength(4);
+    expect(all.map((s) => s.name)).toEqual([
+      'chat bad-1',
+      'chat bad-1',
+      'chat bad-1',
+      'chat mock-1',
+    ]);
+    expect(all[0]?.attributes).toMatchObject({
+      'gen_ai.operation.name': 'chat',
+      'gen_ai.provider.name': 'mock-server-error',
+      'gen_ai.request.model': 'bad-1',
+      'gateway.attempt': 1,
+    });
+    expect(all[0]?.attributes['gen_ai.system']).toBeUndefined();
     const succeeded = all.at(-1);
     for (const failed of all.slice(0, -1)) {
       expect(failed.status).toEqual({ code: SpanStatusCode.ERROR, message: 'server' });
@@ -276,59 +285,46 @@ describe('OpenTelemetry tracing', () => {
     expect(JSON.stringify(root.attributes)).not.toContain('12345');
   });
 
-  it('injects traceparent into upstream requests, parented by the attempt span', async () => {
-    const received: IncomingHttpHeaders[] = [];
-    const upstream = createServer((req, res) => {
-      received.push(req.headers);
-      res.setHeader('content-type', 'application/json');
-      res.end('{}');
-    });
-    servers.push(upstream);
-    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
-    const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/chat`;
-
-    /** A provider that calls its upstream with the injected fetch, as real adapters do. */
-    class FetchingProvider implements Provider {
-      readonly id = 'mock';
-      constructor(private readonly fetch: typeof globalThis.fetch) {}
-      async chat(_req: ChatRequest, ctx: CallContext): Promise<ChatResponse> {
-        await this.fetch(url, {
-          method: 'POST',
-          headers: { 'x-custom': 'kept' },
-          signal: ctx.signal,
-        });
-        return { content: 'ok', finishReason: 'stop', usage: makeUsage(1, 1) };
-      }
-      chatStream(): AsyncIterable<ChatChunk> {
-        throw new Error('streaming is not exercised here');
-      }
-    }
-
-    tracedGateway((deps) => ({
-      ...deps,
-      router: new ModelRouter({
-        models: deps.config.models,
-        providers: new ProviderRegistry([
-          new FetchingProvider(withTracePropagation(globalThis.fetch, deps.tracer)),
-        ]),
-        resilience: deps.config.resilience,
-        clock: deps.clock,
-        random: () => 0,
-        metrics: deps.metrics,
-        tracer: deps.tracer,
+  it('propagates traceparent through a real adapter, parented by the attempt span', async () => {
+    const upstream = await FakeUpstream.start(
+      json(200, {
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
       }),
-    }));
-    expect(
-      (await chat({ model: 'default', messages: [{ role: 'user', content: 'x' }] })).statusCode,
-    ).toBe(200);
+    );
+    fakeUpstreams.push(upstream);
+    const raw = rawTestConfig();
+    raw.providers = [
+      ...(raw.providers as unknown[]),
+      { id: 'openai', type: 'openai-compatible', baseUrl: `${upstream.url}/v1` },
+    ];
+    raw.models = (raw.models as { alias: string }[]).map((m) =>
+      m.alias === 'default'
+        ? { alias: 'default', targets: [{ provider: 'openai', model: 'gpt-test' }] }
+        : m,
+    );
+    // No fetch override: the container wraps the global fetch, as in production.
+    exporter = new InMemorySpanExporter();
+    tracer = new OtelTracer({
+      serviceName: 'genai-gateway-test',
+      buildInfo,
+      spanProcessor: new SimpleSpanProcessor({ exporter }),
+    });
+    gateway = createTestGateway(testConfig(raw), undefined, { tracer });
 
-    const [attempt] = attempts();
+    const res = await chat({ model: 'default', messages: [{ role: 'user', content: 'x' }] });
+    expect(res.statusCode).toBe(200);
+
     const root = rootSpan();
-    expect(received).toHaveLength(1);
-    expect(received[0]?.traceparent).toBe(
+    const [attempt] = attempts();
+    expect(attempt?.name).toBe('chat gpt-test');
+    expect(attempt?.attributes['gen_ai.provider.name']).toBe('openai');
+    expect(attempt?.parentSpanContext?.spanId).toBe(root.spanContext().spanId);
+    expect(upstream.requests).toHaveLength(1);
+    expect(upstream.requests[0]?.headers.traceparent).toBe(
       `00-${root.spanContext().traceId}-${String(attempt?.spanContext().spanId)}-01`,
     );
-    expect(received[0]?.['x-custom']).toBe('kept');
+    expect(upstream.requests[0]?.headers['content-type']).toBe('application/json');
   });
 });
 
