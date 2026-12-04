@@ -9,6 +9,7 @@
 | `observability/prometheus/tests/`   | `promtool test rules` unit tests for every alert                         |
 | `observability/grafana/dashboards/` | Grafana dashboard (`genai-gateway`)                                      |
 | `k8s/`                              | Kustomize base, `dev` and `prod` overlays, monitoring component          |
+| `k8s/e2e/`                          | kind end-to-end test, including a rolling update under load              |
 | `scripts/smoke-test.sh`             | Container smoke test used by CI and the release workflow                 |
 
 ## Container image
@@ -29,15 +30,51 @@ deploy/scripts/smoke-test.sh genai-gateway   # what CI runs
 - `GIT_COMMIT` and `VERSION` build args end up in `gateway_build_info{revision,version}`.
 - The Docker `HEALTHCHECK` probes `/readyz` on `HEALTHCHECK_URL` (default
   `http://127.0.0.1:8080/readyz`; set it to the admin port when `server.adminPort` is used).
-- Releases (`v*` tags) are published to `ghcr.io/hossamsanad/genai-gateway` for amd64 and arm64,
-  signed keylessly with cosign and attested (SLSA provenance, SPDX SBOM). Verify before deploying:
+- Multi-platform builds compile on the builder's own platform and assemble only the runtime stage
+  per architecture (the server has no native addons, and the build fails if one appears), so
+  `docker buildx build --platform linux/amd64,linux/arm64 .` needs no emulated `npm ci`.
 
-  ```sh
-  cosign verify ghcr.io/hossamsanad/genai-gateway@sha256:<digest> \
-    --certificate-identity https://github.com/HossamSanad/genai-gateway/.github/workflows/release.yml@refs/tags/<tag> \
-    --certificate-oidc-issuer https://token.actions.githubusercontent.com
-  gh attestation verify oci://ghcr.io/hossamsanad/genai-gateway@sha256:<digest> -R HossamSanad/genai-gateway
-  ```
+## Released images
+
+Releases (`v*` tags, [release workflow](../.github/workflows/release.yml)) are published to
+`ghcr.io/hossamsanad/genai-gateway` for linux/amd64 and linux/arm64, tagged `0.1.0`, `0.1` and
+`latest`, signed keylessly with cosign and attested (SLSA build provenance, SPDX SBOM).
+
+> No release has been published yet. The commands below are what will hold once `v0.1.0` exists;
+> until then, build the image locally as above.
+
+Run the released image with the example config (mock providers, no API keys; demo key
+`gk_demo_local_development_only`):
+
+```sh
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -p 8080:8080 \
+  -v "$PWD/gateway.config.example.yaml:/etc/genai-gateway/gateway.config.yaml:ro" \
+  ghcr.io/hossamsanad/genai-gateway:0.1.0
+```
+
+Verify it before deploying, by digest (tags can move; signatures and attestations are bound to the
+digest). Needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 and the
+GitHub CLI:
+
+```sh
+digest=$(docker buildx imagetools inspect ghcr.io/hossamsanad/genai-gateway:0.1.0 \
+  --format '{{json .Manifest.Digest}}' | tr -d '"')
+
+# Signature: made by the release workflow, for the v0.1.0 tag, through GitHub's OIDC issuer.
+cosign verify "ghcr.io/hossamsanad/genai-gateway@$digest" \
+  --certificate-identity https://github.com/HossamSanad/genai-gateway/.github/workflows/release.yml@refs/tags/v0.1.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# Build provenance (SLSA) and the SBOM attestation, made by the same workflow.
+gh attestation verify "oci://ghcr.io/hossamsanad/genai-gateway@$digest" -R HossamSanad/genai-gateway \
+  --signer-workflow HossamSanad/genai-gateway/.github/workflows/release.yml
+gh attestation verify "oci://ghcr.io/hossamsanad/genai-gateway@$digest" -R HossamSanad/genai-gateway \
+  --predicate-type https://spdx.dev/Document/v2.3
+```
+
+Then deploy by digest (`ghcr.io/hossamsanad/genai-gateway@$digest`), as the prod overlay
+describes. The release notes of each version carry its digest and the same commands. The release
+workflow runs these checks itself before it creates the GitHub Release.
 
 ## Local stack (docker compose)
 
@@ -87,6 +124,7 @@ k8s/
 ├── base/                     Deployment, Services (public + admin), ConfigMap, HPA, PDB,
 │                             NetworkPolicy, ServiceAccount
 ├── components/monitoring/    ServiceMonitor + PrometheusRule (Prometheus Operator)
+├── e2e/                      kind end-to-end test (e2e.sh, load generator, image overlay)
 └── overlays/
     ├── dev/                  in-cluster Redis, mock providers, small requests
     └── prod/                 real providers, managed Redis, 3+ replicas, monitoring
@@ -139,6 +177,32 @@ Design notes (details in comments in the manifests):
 
 Validate locally (what CI runs): `npm run build && deploy/k8s/validate.sh` (needs `kustomize`,
 `kubeconform`, `yq`).
+
+**End-to-end on kind** (what CI's `k8s-e2e` job runs; needs Docker, `jq` and `curl`, fetches
+pinned, checksum-verified `kind` and `kubectl` itself, and deletes its cluster afterwards):
+
+```sh
+deploy/k8s/e2e/e2e.sh                         # builds genai-gateway:e2e if it does not exist
+IMAGE=genai-gateway:ci deploy/k8s/e2e/e2e.sh  # or test an image you built
+```
+
+It applies `overlays/dev` (through `e2e/overlay`, which only swaps the image) to a single-node
+kind cluster and checks, from pods running the gateway image's own Node.js: probes on every pod's
+admin port, a plain and a streamed completion through the Service, that 14 requests of the
+`limited` tenant spread over both pods admit exactly 10 (one shared Redis budget), that the
+NetworkPolicies hold (kind's default CNI enforces them: from the gateway's own namespace the admin
+port and Redis time out while the API port connects), and that the pods run as UID 65532 with a
+read-only root filesystem (pod spec, plus writes attempted inside the container fail with
+`EROFS`). Then it runs `e2e/loadgen.mjs` in the cluster (non-streaming requests and ~15 s SSE
+streams over keep-alive connections) through `kubectl rollout restart` and fails on a single
+failed request or a stream that did not end with `[DONE]`. Diagnostics (logs, describe, events)
+go to `ARTIFACTS_DIR` on failure.
+
+Not covered by kind: multiple nodes and zones (topology spread, PDB under a node drain), a real
+ingress controller or cloud load balancer in front of the Service (their propagation delay is
+what `preStop` exists for; kind's single-node kube-proxy is much faster), the HPA (no metrics
+server), the Prometheus Operator objects of the prod overlay, and egress rules to public HTTPS
+endpoints.
 
 ## Observability assets
 
