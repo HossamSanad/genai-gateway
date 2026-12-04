@@ -51,7 +51,7 @@ spec:
         - alert: GatewayHighTimeToFirstToken
           expr: |
             histogram_quantile(0.95,
-              sum by (model, le) (rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway"}[5m]))
+              sum by (model, le) (rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",stage="client"}[5m]))
             ) > 4
           for: 15m
           labels:
@@ -208,51 +208,51 @@ spec:
         - record: gateway:slo_ttft_slow:ratio_rate5m
           expr: |
             1 - (
-              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[5m]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",stage="client",le=~"4|4\\.0"}[5m]))
               /
-              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[5m]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",stage="client"}[5m]))
             )
         - record: gateway:slo_ttft_slow:ratio_rate30m
           expr: |
             1 - (
-              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[30m]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",stage="client",le=~"4|4\\.0"}[30m]))
               /
-              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[30m]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",stage="client"}[30m]))
             )
         - record: gateway:slo_ttft_slow:ratio_rate1h
           expr: |
             1 - (
-              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[1h]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",stage="client",le=~"4|4\\.0"}[1h]))
               /
-              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[1h]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",stage="client"}[1h]))
             )
         - record: gateway:slo_ttft_slow:ratio_rate2h
           expr: |
             1 - (
-              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[2h]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",stage="client",le=~"4|4\\.0"}[2h]))
               /
-              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[2h]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",stage="client"}[2h]))
             )
         - record: gateway:slo_ttft_slow:ratio_rate6h
           expr: |
             1 - (
-              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[6h]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",stage="client",le=~"4|4\\.0"}[6h]))
               /
-              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[6h]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",stage="client"}[6h]))
             )
         - record: gateway:slo_ttft_slow:ratio_rate1d
           expr: |
             1 - (
-              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[1d]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",stage="client",le=~"4|4\\.0"}[1d]))
               /
-              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[1d]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",stage="client"}[1d]))
             )
         - record: gateway:slo_ttft_slow:ratio_rate3d
           expr: |
             1 - (
-              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[3d]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",stage="client",le=~"4|4\\.0"}[3d]))
               /
-              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[3d]))
+              sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",stage="client"}[3d]))
             )
         - alert: GatewayLatencyBudgetBurn
           expr: |

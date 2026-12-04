@@ -1,14 +1,17 @@
-// Fast benchmark subset for CI (about two minutes). Asserts correctness properties and coarse
+// Fast benchmark subset for CI (about three minutes). Asserts correctness properties and coarse
 // budgets only: absolute latency and throughput depend on the machine and are not asserted.
 // Exits non-zero if any check fails.
 //
 //   npm run ci          (from bench/)
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
 import { backpressure } from './scenarios/backpressure.mjs';
 import { overhead } from './scenarios/overhead.mjs';
 import { ratelimit } from './scenarios/ratelimit.mjs';
 import { shutdown } from './scenarios/shutdown.mjs';
 import { streaming } from './scenarios/streaming.mjs';
 import { log, machine } from './lib/report.mjs';
+import { BENCH_DIR } from './lib/processes.mjs';
 
 const checks = [];
 const check = (name, ok, detail) => {
@@ -77,15 +80,10 @@ check(
 );
 check('process exited 0', v.checks.exitCode0, `after ${v.exit.afterSigtermMs} ms`);
 check(
-  'connection resets only within 5 ms of SIGTERM',
-  v.checks.resetsOnlyWithin5msOfSigterm,
-  `${v.requests.resets} reset(s)`,
+  'every request sent before the load balancer saw readiness 503 was answered with 200',
+  v.checks.everyRoutedRequestSucceeded,
+  `${v.requests.routed.failures} failed; load balancer stopped ${v.loadBalancerStoppedAfterSigtermMs} ms after SIGTERM`,
 );
-if (v.requests.resets > 0) {
-  warn(
-    `${v.requests.resets} request(s) reset at the instant of SIGTERM (known; src/repro/shutdown-reset-race.mjs)`,
-  );
-}
 
 log('\n== backpressure (slow readers, fast upstream)');
 const p = await backpressure({ quick: true });
@@ -95,11 +93,23 @@ check(
   `gap ${p.summary.gapMiB.mid} -> ${p.summary.gapMiB.end} MiB`,
 );
 check('client disconnect aborts the upstream stream', p.disconnectCleansUp);
-if (!p.memoryBoundedIndependentOfStreamLength) {
-  warn(
-    `gateway heap grew ${p.summary.gatewayHeapGrowthPerMiBDelivered} MiB per MiB delivered ` +
-      '(known; src/repro/stream-retains-content.mjs)',
-  );
+log(
+  `INFO  gateway heap max ${p.summary.gatewayHeapGrowthPerMiBDelivered} MiB above baseline per MiB ` +
+    `delivered (${p.summary.clientReadMiB} MiB delivered; garbage included, not asserted here)`,
+);
+
+// The reproductions of defects found by the full benchmark; each exits 0 once fixed.
+log('\n== regression reproductions');
+for (const [name, script, args] of [
+  ['per-stream memory independent of output length', 'stream-retains-content.mjs', ['--expose-gc']],
+  ['drain with an idle keep-alive connection exits 0 promptly', 'shutdown-keepalive-exit.mjs', []],
+  ['no request a load balancer sends around SIGTERM fails', 'shutdown-reset-race.mjs', []],
+]) {
+  const run = spawnSync(process.execPath, [...args, join(BENCH_DIR, 'src/repro', script)], {
+    encoding: 'utf8',
+  });
+  const verdict = run.stdout.trim().split('\n').at(-1);
+  check(name, run.status === 0, verdict);
 }
 
 const failed = checks.filter((c) => !c.ok);

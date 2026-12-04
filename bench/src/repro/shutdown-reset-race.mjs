@@ -1,19 +1,27 @@
-// Reproduction: requests that reach the gateway in the few milliseconds around SIGTERM are
-// reset (ECONNRESET / "socket hang up") instead of being answered or refused cleanly.
+// Reproduction: requests that a load balancer sends in the moment around SIGTERM, before it has
+// seen the readiness change, must still be served. They used to be reset (ECONNRESET / "socket
+// hang up") or refused (ECONNREFUSED).
 //
-// On SIGTERM the gateway flips readiness and calls app.close() at the same instant. Node's
-// server.close() stops listening, which resets connections still queued in the accept backlog,
-// and destroys every connection it considers idle, which includes a keep-alive connection whose
-// next request has arrived but not yet been parsed. There is no delay between "readiness says
-// shutting_down" and "stop accepting", so a load balancer that has not yet seen the readiness
-// change is still sending traffic at that moment.
+// The clients here behave like a load balancer: a health checker polls /readyz on the admin port
+// every 50 ms, and the clients stop sending new requests once it has seen 503. Requests sent
+// before that, including those sent after SIGTERM, must all be answered with 200.
+//
+// The defect: on SIGTERM the gateway flipped readiness and called app.close() in the same instant.
+// Node's server.close() stops listening, which refuses new connections and resets connections
+// still queued in the accept backlog, and destroys every connection it considers idle, including
+// a keep-alive connection whose next request has arrived but not yet been parsed. No load balancer
+// can stop sending in zero time, so requests on the wire at that moment failed. The fix keeps the
+// listener serving for `server.shutdownDelayMs` (default 1 s) after readiness turns 503.
 //
 // The race is timing-dependent, so the script runs a few trials of steady traffic (keep-alive and
-// new-connection clients against the mock provider) and counts resets per trial.
+// new-connection clients against the mock provider). Exits 1 if any request the load balancer
+// sent failed.
 //
 //   node src/repro/shutdown-reset-race.mjs        (needs `npm run build` at the root)
 import { Agent, request } from 'node:http';
 import { apiKey, freePort, sleep, startGateway } from '../lib/processes.mjs';
+
+const HEALTH_CHECK_INTERVAL_MS = 50;
 
 function post(url, key, agent) {
   const target = new URL(url);
@@ -44,12 +52,23 @@ function post(url, key, agent) {
   });
 }
 
+async function readyStatus(adminUrl) {
+  try {
+    const response = await fetch(`${adminUrl}/readyz`);
+    await response.arrayBuffer();
+    return response.status;
+  } catch {
+    return 0;
+  }
+}
+
 async function trial() {
   const port = await freePort();
   const adminPort = await freePort();
   const { key, hash } = apiKey('race');
+  // Defaults for every shutdown setting (shutdownDelayMs 1000, shutdownGraceMs 10000).
   const config = {
-    server: { host: '127.0.0.1', port, adminPort, shutdownGraceMs: 10000 },
+    server: { host: '127.0.0.1', port, adminPort },
     providers: [{ id: 'mock', type: 'mock' }],
     models: [{ alias: 'default', targets: [{ provider: 'mock', model: 'mock-1' }] }],
     tenants: [
@@ -70,14 +89,26 @@ async function trial() {
     name: 'race',
   });
   const url = `${gateway.url}/v1/chat/completions`;
+
+  // The load balancer's view of this backend.
+  let routable = true;
+  let unroutableAt;
+  let exited = false;
+  const healthCheck = (async () => {
+    while (!exited && routable) {
+      if ((await readyStatus(gateway.adminUrl)) !== 200) {
+        routable = false;
+        unroutableAt = performance.now();
+      }
+      await sleep(HEALTH_CHECK_INTERVAL_MS);
+    }
+  })();
+
   const keepAlive = new Agent({ keepAlive: true, maxSockets: 16 });
   const results = [];
-  let stop = false;
   const loop = async (agent, client) => {
-    while (!stop) {
-      const r = await post(url, key, agent);
-      results.push({ ...r, client });
-      if (r.outcome !== 'http:200') await sleep(5);
+    while (routable) {
+      results.push({ ...(await post(url, key, agent)), client });
     }
   };
   const loops = [
@@ -87,21 +118,24 @@ async function trial() {
   await sleep(1000);
   const sigtermAt = performance.now();
   gateway.signal('SIGTERM');
-  const exit = await gateway.exited;
-  stop = true;
   await Promise.all(loops);
+  const exit = await gateway.exited;
+  exited = true;
+  await healthCheck;
   keepAlive.destroy();
-  const resets = results.filter((r) => /ECONNRESET|socket hang up|EPIPE/.test(r.outcome));
+
+  const failures = results.filter((r) => r.outcome !== 'http:200');
+  const afterSigterm = results.filter((r) => r.sentAt >= sigtermAt);
   const tally = {};
-  for (const r of results.filter((x) => x.sentAt >= sigtermAt - 50)) {
-    tally[r.outcome] = (tally[r.outcome] ?? 0) + 1;
-  }
+  for (const r of afterSigterm) tally[r.outcome] = (tally[r.outcome] ?? 0) + 1;
   return {
     exitCode: exit.code,
     requests: results.length,
-    outcomesFrom50msBeforeSigterm: tally,
-    resets: resets.map((r) => ({
+    loadBalancerStoppedAfterSigtermMs: Math.round(unroutableAt - sigtermAt),
+    outcomesOfRequestsSentAfterSigterm: tally,
+    failures: failures.map((r) => ({
       client: r.client,
+      outcome: r.outcome,
       sentRelativeToSigtermMs: Math.round((r.sentAt - sigtermAt) * 10) / 10,
     })),
   };
@@ -110,10 +144,10 @@ async function trial() {
 const trials = [];
 for (let i = 0; i < 3; i++) trials.push(await trial());
 process.stdout.write(`${JSON.stringify(trials, null, 2)}\n`);
-const reproduced = trials.some((t) => t.resets.length > 0);
+const reproduced = trials.some((t) => t.failures.length > 0 || t.exitCode !== 0);
 process.stdout.write(
   reproduced
-    ? `REPRODUCED: ${trials.map((t) => t.resets.length).join(', ')} reset request(s) in ${trials.length} trials.\n`
-    : 'not reproduced in this run (the race is timing-dependent)\n',
+    ? `REPRODUCED: ${trials.map((t) => t.failures.length).join(', ')} failed request(s) in ${trials.length} trials.\n`
+    : 'not reproduced: every request the load balancer sent was answered with 200\n',
 );
 process.exit(reproduced ? 1 : 0);

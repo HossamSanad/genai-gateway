@@ -1,16 +1,16 @@
 // Reproduction: with the default server settings (keepAliveTimeoutMs 5000, shutdownGraceMs
-// 10000), a 6-second stream that is in flight at SIGTERM completes with [DONE], but the process
-// then exits with code 1 and logs "grace period elapsed; exiting with requests in flight",
-// although no request is in flight any more.
+// 10000), a 6-second stream from a keep-alive client that is in flight at SIGTERM must complete
+// with [DONE], and the process must then exit 0 promptly. Exits 1 if it exits 1 instead.
 //
-// Cause: Node's server.close() closes the connections that are idle at that moment, but a
+// The defect: Node's server.close() closes the connections that are idle at that moment, but a
 // keep-alive connection that becomes idle later (here: the stream's own connection, once the
-// stream has finished) stays open until keepAliveTimeoutMs. app.close() waits for it, so a drain
-// takes "longest in-flight request + keepAliveTimeoutMs", and the grace timer, which covers the
-// whole drain, fires first.
+// stream has finished) stayed open until keepAliveTimeoutMs. app.close() waited for it, so a
+// drain took "longest in-flight request + keepAliveTimeoutMs", the grace timer fired first, and
+// the process exited 1 logging "grace period elapsed; exiting with requests in flight" although
+// nothing was in flight. The gateway now closes such a connection as soon as its response has
+// been sent during the drain.
 //
-// The control run is identical except that the client sends `Connection: close`: the process
-// exits with code 0 as soon as the stream has finished.
+// The control run is identical except that the client sends `Connection: close`.
 //
 //   node src/repro/shutdown-keepalive-exit.mjs        (needs `npm run build` at the root)
 import { readFileSync } from 'node:fs';
@@ -62,8 +62,7 @@ async function run({ keepAlive }) {
   const result = await stream;
   const streamEnded = performance.now();
   await sleep(1000);
-  // The admin listener is still up while the main one drains. The scrape itself counts as one
-  // request in flight.
+  // The admin listener is still up while the main one drains (unless the drain has finished).
   let inFlight;
   try {
     const metrics = await scrape(gateway.adminUrl);
@@ -96,11 +95,15 @@ async function run({ keepAlive }) {
 const withKeepAlive = await run({ keepAlive: true });
 const control = await run({ keepAlive: false });
 process.stdout.write(`${JSON.stringify({ withKeepAlive, control }, null, 2)}\n`);
-const reproduced =
-  withKeepAlive.streamCompletedWithDone && withKeepAlive.exitCode === 1 && control.exitCode === 0;
+// Correct: both streams complete, both processes exit 0, and within a second of the stream's end.
+const correct = (r) =>
+  r.streamCompletedWithDone &&
+  r.exitCode === 0 &&
+  r.exitedAfterSigtermMs - r.streamEndedAfterSigtermMs < 1_000;
+const reproduced = !correct(withKeepAlive) || !correct(control);
 process.stdout.write(
   reproduced
-    ? 'REPRODUCED: the drain finished, but the process exited 1 via the grace timer.\n'
-    : 'not reproduced\n',
+    ? 'REPRODUCED: the drain did not end cleanly (exit code 1 or exit long after the stream).\n'
+    : 'not reproduced: both drains ended with exit 0 as soon as the stream had finished\n',
 );
 process.exit(reproduced ? 1 : 0);

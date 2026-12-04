@@ -156,15 +156,21 @@ export async function backpressure({ quick = false } = {}) {
     result.backpressureHolds = s.gapMiB.end < 4 * readers && s.gapMiB.end < s.gapMiB.mid * 1.5 + 1;
     result.disconnectCleansUp =
       s.activeStreamsAfterDisconnect === 0 && s.upstreamStreamsAborted === readers;
-    // Known issue (see docs/performance.md and src/repro/stream-retains-content.mjs): the
-    // provider adapters keep each stream's full completion text until the stream ends, so the
-    // gateway heap grows with the bytes streamed. Reported, not asserted.
+    // The heap must not grow with the bytes streamed: what a stream holds is bounded by socket
+    // buffers and the pipeline's windows, not by its length (src/repro/stream-retains-content.mjs
+    // reproduces the adapters' former habit of keeping the whole completion).
     s.gatewayHeapGrowthPerMiBDelivered = round(
       (s.gatewayHeapUsedMiB.max - s.gatewayHeapUsedMiB.baseline) / s.clientReadMiB,
       2,
     );
     result.memoryBoundedIndependentOfStreamLength = s.gatewayHeapGrowthPerMiBDelivered < 0.25;
-    result.correct = result.backpressureHolds && result.disconnectCleansUp;
+    // Asserted on the full run only: the quick run delivers too few bytes for the heap's garbage
+    // collection saw-tooth to be distinguishable from growth (the CI profile runs the precise
+    // reproduction script instead).
+    result.correct =
+      result.backpressureHolds &&
+      result.disconnectCleansUp &&
+      (quick || result.memoryBoundedIndependentOfStreamLength);
     log(
       `  backpressure readers=${readers}: clients read ${s.clientReadMiB} MiB, upstream wrote`,
       `${s.upstreamWrittenMiB} MiB (gap mid ${s.gapMiB.mid} / end ${s.gapMiB.end} MiB);`,

@@ -201,6 +201,7 @@ if (shutdown) {
   table(
     [
       'variant',
+      'delay ms',
       'grace ms',
       'keep-alive ms',
       'streams done / total',
@@ -208,10 +209,12 @@ if (shutdown) {
       'last stream ended after SIGTERM ms',
       'exit code',
       'exit after SIGTERM ms',
+      'routed failed',
       'resets',
     ],
     shutdown.variants.map((v) => [
       v.variant,
+      v.shutdownDelayMs,
       v.shutdownGraceMs,
       v.keepAliveTimeoutMs,
       `${v.streams.done} / ${v.streams.total}`,
@@ -219,18 +222,26 @@ if (shutdown) {
       v.lastStreamEndedAfterSigtermMs,
       v.exit.code,
       v.exit.afterSigtermMs,
+      v.requests.routed.failures,
       v.requests.resets,
     ]),
   );
   for (const v of shutdown.variants) {
     out(`### ${v.variant}`);
-    out(`in flight at SIGTERM: ${JSON.stringify(v.requests.inFlightAtSigterm)}`);
-    out(`sent after SIGTERM: ${JSON.stringify(v.requests.sentAfterSigtermByClient)}`);
-    out(`windows after SIGTERM: ${JSON.stringify(v.requests.outcomeWindowsAfterSigtermMs)}`);
+    out(`load balancer stopped after SIGTERM: ${v.loadBalancerStoppedAfterSigtermMs} ms`);
+    out(`routed, in flight at SIGTERM: ${JSON.stringify(v.requests.routed.inFlightAtSigterm)}`);
+    out(
+      `routed, sent after SIGTERM: ${JSON.stringify(v.requests.routed.sentAfterSigtermByClient)}`,
+    );
+    out(`unrouted, sent after SIGTERM: ${JSON.stringify(v.requests.unrouted.sentAfterSigterm)}`);
+    out(
+      `unrouted, windows after SIGTERM: ${JSON.stringify(v.requests.unrouted.outcomeWindowsAfterSigtermMs)}`,
+    );
     out(`resets: ${JSON.stringify(v.requests.resetDetails)}`);
     out(
       `readiness: ${v.readiness.map((t) => `[${t.fromMs}..${t.untilMs}] ${t.result}`).join(' | ')}`,
     );
+    out(`lifecycle log: ${v.lifecycleLog.map((l) => l.msg).join(' | ')}`);
     out(`sigterm at ${v.sigtermAtMs} ms`);
     out();
   }

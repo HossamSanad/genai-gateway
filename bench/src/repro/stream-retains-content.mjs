@@ -1,16 +1,16 @@
-// Reproduction: the openai-compatible adapter keeps the whole streamed completion in memory for
-// as long as the stream runs, so the gateway's memory per open stream grows with the length of
-// the output, not with what is buffered for a slow client.
+// Reproduction: the gateway's memory per open stream must not grow with the length of the
+// output, only with what is buffered for a slow client. Exits 1 if it does.
 //
-// `OpenAiCompatibleProvider.chatStream` appends every delta to a local `content` string, used
-// only to estimate usage when the upstream sends none (`content += delta`). The Anthropic adapter
-// does the same. This script consumes one long stream from the fake upstream twice, measuring the
-// heap after a forced collection every 10 MiB:
+// The defect: `OpenAiCompatibleProvider.chatStream` (and the Anthropic adapter) appended every
+// delta to a local `content` string, used only to estimate usage when the upstream sends none, so
+// each open stream kept its entire completion in memory. The adapters now count tokens
+// incrementally (`TokenCounter`) instead. This script consumes one long stream from the fake
+// upstream twice, measuring the heap after a forced collection every 10 MiB:
 //
 //   1. through the adapter (`chatStream`), as the gateway does;
 //   2. through the same SSE reader the adapter uses (`readSse`) without the adapter, as control.
 //
-// With the adapter the live heap grows by roughly the bytes consumed; the control stays flat.
+// With the defect the live heap grew by roughly the bytes consumed; the control stays flat.
 //
 //   node --expose-gc src/repro/stream-retains-content.mjs     (needs `npm run build` at the root)
 import { join } from 'node:path';
