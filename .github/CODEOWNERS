@@ -1,0 +1,3 @@
+# Default owner for everything; with branch protection "Require review from Code Owners" this
+# makes every change to CI, deployment and the server reviewed.
+* @HossamSanad

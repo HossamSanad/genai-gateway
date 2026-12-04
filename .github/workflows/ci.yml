@@ -1,0 +1,274 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Nothing by default; every job asks for exactly what it needs.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Superseded PR runs are cancelled; every commit on main gets a complete run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Pinned tool images (tag kept for readability; Dependabot does not track these, bump together).
+  HADOLINT_IMAGE: hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+  PROMETHEUS_IMAGE: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+  OTELCOL_IMAGE: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+  ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+  KUSTOMIZE_VERSION: v5.8.1
+  KUSTOMIZE_SHA256: 029a7f0f4e1932c52a0476cf02a0fd855c0bb85694b82c338fc648dcb53a819d
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+
+jobs:
+  static:
+    name: Format, lint, typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run lint
+      - run: npm run typecheck
+
+  test:
+    name: Test (Node ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22: the runtime shipped in the image. 24: the next LTS, to catch breakage early.
+        node: ['22', '24']
+    services:
+      # Dedicated Redis per job: the limit-store tests run SCRIPT FLUSH and count connections.
+      redis:
+        image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # Coverage thresholds are enforced by the test:coverage scripts (vitest config).
+      - name: Test with coverage
+        run: npm run test:coverage
+      - name: Coverage summary
+        if: always()
+        run: node .github/scripts/coverage-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage
+        if: always() && matrix.node == '22'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: packages/*/coverage/
+          retention-days: 14
+          if-no-files-found: warn
+      # Defined by other workspaces once they exist; no-ops until then.
+      - name: Examples smoke test
+        if: matrix.node == '22'
+        run: npm run examples:smoke --if-present
+      - name: Benchmark (CI profile)
+        if: matrix.node == '22'
+        run: npm run bench:ci --if-present
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      # Gate: high or critical advisories in anything that ships (production dependencies).
+      # Dev-only advisories are reported by Dependabot and dependency review instead.
+      - name: npm audit (production, high+)
+        run: npm audit --omit=dev --audit-level=high
+      # Registry signatures and provenance attestations of every installed package.
+      - name: npm audit signatures
+        run: npm audit signatures
+
+  dockerfile-lint:
+    name: Dockerfile lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: hadolint
+        run: docker run --rm -i "$HADOLINT_IMAGE" hadolint --failure-threshold warning - < Dockerfile
+
+  image:
+    name: Image build, smoke test, scan
+    needs: [dockerfile-lint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Upload of the Trivy SARIF report to code scanning.
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: genai-gateway:ci
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Image size
+        run: |
+          docker image inspect genai-gateway:ci --format '{{.Size}}' |
+            awk '{ printf "Image size: %.1f MB\n", $1 / 1000000 }' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Smoke test (read-only, non-root, SIGTERM drain)
+        env:
+          EXPECTED_REVISION: ${{ github.sha }}
+        run: deploy/scripts/smoke-test.sh genai-gateway:ci
+      - name: Export image for scanning
+        run: docker save genai-gateway:ci -o "$RUNNER_TEMP/image.tar"
+      # Fails on HIGH/CRITICAL vulnerabilities that have a fix available: those are actionable
+      # (bump the base digest or the dependency); unfixed ones are tracked, not gating.
+      - name: Trivy vulnerability scan (gate)
+        run: >-
+          docker run --rm -v "$RUNNER_TEMP:/scan" -v trivy-cache:/root/.cache "$TRIVY_IMAGE"
+          image --input /scan/image.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed
+          --exit-code 1 --no-progress
+      - name: Trivy report (SARIF, all severities)
+        if: always()
+        run: >-
+          docker run --rm -v "$RUNNER_TEMP:/scan" -v trivy-cache:/root/.cache "$TRIVY_IMAGE"
+          image --input /scan/image.tar --scanners vuln --format sarif --output /scan/trivy.sarif
+          --no-progress
+      - name: Upload SARIF
+        # Fork PRs get a read-only token and cannot upload.
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/trivy.sarif
+          category: trivy-image
+
+  deploy-config:
+    name: Deployment config (k8s, Prometheus, compose)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      # Needed by the gateway config schema check and the PrometheusRule generator (prettier).
+      - run: npm ci
+      - run: npm run build
+      - name: Install kustomize and kubeconform (checksum-verified)
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"; mkdir -p "$bin"; cd "$RUNNER_TEMP"
+          curl -fsSLo kustomize.tgz "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
+          echo "${KUSTOMIZE_SHA256}  kustomize.tgz" | sha256sum -c -
+          curl -fsSLo kubeconform.tgz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  kubeconform.tgz" | sha256sum -c -
+          tar -xzf kustomize.tgz -C "$bin" kustomize
+          tar -xzf kubeconform.tgz -C "$bin" kubeconform
+          echo "$bin" >> "$GITHUB_PATH"
+      # kustomize build + kubeconform (strict, k8s + Prometheus Operator CRD schemas), PrometheusRule
+      # in sync with the rule files, gateway configs valid against the server's schema.
+      - name: Validate Kubernetes manifests
+        run: deploy/k8s/validate.sh
+      - name: Trivy misconfiguration scan (Dockerfile, rendered manifests)
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rendered"; mkdir -p "$out"
+          for t in base overlays/dev overlays/prod; do kustomize build "deploy/k8s/$t" > "$out/${t//\//-}.yaml"; done
+          cp Dockerfile "$out/"
+          docker run --rm -v "$out:/scan:ro" "$TRIVY_IMAGE" config --severity HIGH,CRITICAL --exit-code 1 /scan
+      - name: Prometheus rules (promtool check + unit tests)
+        working-directory: deploy/observability/prometheus
+        run: |
+          docker run --rm -v "$PWD:/work:ro" -w /work --entrypoint promtool "$PROMETHEUS_IMAGE" \
+            check rules rules/gateway-alerts.yml rules/gateway-slo.yml
+          docker run --rm -v "$PWD:/work:ro" -w /work/tests --entrypoint promtool "$PROMETHEUS_IMAGE" \
+            test rules gateway-alerts.test.yml gateway-slo.test.yml
+      - name: Prometheus config (compose)
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/deploy/compose/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+            -v "$PWD/deploy/observability/prometheus/rules:/etc/prometheus/rules:ro" \
+            "$PROMETHEUS_IMAGE" check config /etc/prometheus/prometheus.yml
+      - name: OpenTelemetry collector config
+        run: |
+          docker run --rm -v "$PWD/deploy/compose/otel-collector.yaml:/cfg.yaml:ro" \
+            "$OTELCOL_IMAGE" validate --config=/cfg.yaml
+      - name: Grafana dashboard JSON
+        run: |
+          node -e '
+            const d = JSON.parse(require("fs").readFileSync("deploy/observability/grafana/dashboards/genai-gateway.json", "utf8"));
+            const panels = d.panels.filter((p) => p.type !== "row");
+            const bad = panels.filter((p) => !p.targets?.length || p.targets.some((t) => !t.expr));
+            if (d.uid !== "genai-gateway" || bad.length) { console.error("invalid panels:", bad.map((p) => p.title)); process.exit(1); }
+            console.log(panels.length + " panels ok");'
+      - name: docker compose config
+        run: docker compose -f deploy/compose/compose.yaml config --quiet
+      - name: Shell scripts
+        run: shellcheck deploy/scripts/*.sh deploy/compose/*.sh deploy/k8s/*.sh deploy/k8s/components/monitoring/*.sh
+
+  actionlint:
+    name: Workflow lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image bundles shellcheck, so run: blocks are checked too.
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color

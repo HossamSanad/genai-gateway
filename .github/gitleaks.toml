@@ -1,0 +1,19 @@
+# gitleaks configuration: the default rule set, plus allowlists for values that look like secrets
+# but are not.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "SHA-256 digests of API keys in gateway configs (hashes, not keys) and image digests"
+regexTarget = "line"
+regexes = [
+  '''apiKeyHashes:\s*\[''',
+  '''@sha256:[0-9a-f]{64}''',
+  '''_SHA256:\s*[0-9a-f]{64}''',
+]
+
+[[allowlists]]
+description = "Documented local-only demo keys"
+regexes = [
+  '''gk_(demo|limited)_local_development_only''',
+]
