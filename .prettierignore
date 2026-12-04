@@ -3,3 +3,6 @@ dist
 coverage
 package-lock.json
 .claude/
+
+# Captured upstream bytes; kept byte-exact.
+packages/gateway/test/fixtures/
