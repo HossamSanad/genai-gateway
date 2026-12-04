@@ -19,7 +19,7 @@ import {
   type HttpProviderDeps,
 } from './http.js';
 import type { CallContext, Provider } from './provider.js';
-import { estimatePromptTokens, estimateTokens } from './tokens.js';
+import { TokenCounter, estimatePromptTokens, estimateTokens } from './tokens.js';
 
 export const ANTHROPIC_VERSION = '2023-06-01';
 
@@ -112,13 +112,14 @@ export class AnthropicProvider implements Provider {
     return {
       content,
       finishReason: mapStopReason(parsed.data.stop_reason),
-      usage: accumulator.toUsage(req, content),
+      usage: accumulator.toUsage(req, () => estimateTokens(content)),
     };
   }
 
   async *chatStream(req: ChatRequest, ctx: CallContext): AsyncGenerator<ChatChunk> {
     const response = await this.post(req, ctx, true);
-    let content = '';
+    // Counted as it streams, not kept: only needed if the upstream reports no output tokens.
+    const completion = new TokenCounter();
     let finishReason: FinishReason = 'stop';
     const usage = new UsageAccumulator();
     for await (const sse of readSse(response, ctx.signal, this.label)) {
@@ -140,7 +141,7 @@ export class AnthropicProvider implements Provider {
         case 'content_block_delta':
           // Only text is surfaced; tool-input and thinking deltas have no place in ChatChunk.
           if (event.delta.type === 'text_delta' && event.delta.text) {
-            content += event.delta.text;
+            completion.add(event.delta.text);
             yield { type: 'delta', content: event.delta.text };
           }
           break;
@@ -149,7 +150,7 @@ export class AnthropicProvider implements Provider {
           usage.add(event.usage);
           break;
         case 'message_stop':
-          yield { type: 'done', finishReason, usage: usage.toUsage(req, content) };
+          yield { type: 'done', finishReason, usage: usage.toUsage(req, () => completion.tokens) };
           return;
         case 'error': {
           const errorType = event.error?.type ?? 'unknown';
@@ -255,11 +256,12 @@ class UsageAccumulator {
     if (typeof usage.output_tokens === 'number') this.output = usage.output_tokens;
   }
 
-  toUsage(req: ChatRequest, completion: string): Usage {
+  /** `estimatedCompletion` is consulted only when the upstream reported no output tokens. */
+  toUsage(req: ChatRequest, estimatedCompletion: () => number): Usage {
     const prompt =
       this.input === undefined
         ? estimatePromptTokens(req.messages)
         : this.input + this.cacheWrite + this.cacheRead;
-    return makeUsage(prompt, this.output ?? estimateTokens(completion));
+    return makeUsage(prompt, this.output ?? estimatedCompletion());
   }
 }

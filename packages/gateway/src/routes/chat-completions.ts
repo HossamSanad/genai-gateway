@@ -5,7 +5,7 @@ import { makeUsage, type ChatChunk, type Tenant, type Usage } from '../domain/in
 import { GatewayError } from '../errors.js';
 import type { QuotaReservation } from '../limits/index.js';
 import type { PipelineContext } from '../pipeline/index.js';
-import { estimatePromptTokens, estimateTokens } from '../providers/index.js';
+import { TokenCounter, estimatePromptTokens, estimateTokens } from '../providers/index.js';
 import type { RouteMetadata } from '../routing/index.js';
 import { ClientDisconnectedError, toGatewayError } from './error-handler.js';
 import {
@@ -133,8 +133,11 @@ interface QuotaAccount {
   upstreamCalled: boolean;
   /** Estimated prompt tokens of the request as sent upstream. */
   promptTokens: number;
-  /** Estimated tokens of the completion content the upstream has produced so far (streaming). */
-  streamedTokens: number;
+  /**
+   * Estimated tokens of the completion content the upstream has produced so far (streaming),
+   * counted incrementally so that the streamed text itself is never retained.
+   */
+  streamed: TokenCounter;
   /** Usage reported by the upstream's final stream chunk, once it has arrived. */
   upstreamUsage?: Usage;
   settled: boolean;
@@ -174,7 +177,12 @@ export function chatCompletionsRoute(deps: GatewayDeps) {
         tenant,
         ctx,
         labels: { tenant: tenant.id, model: UNKNOWN, provider: UNKNOWN },
-        quota: { upstreamCalled: false, promptTokens: 0, streamedTokens: 0, settled: false },
+        quota: {
+          upstreamCalled: false,
+          promptTokens: 0,
+          streamed: new TokenCounter(),
+          settled: false,
+        },
         streaming: false,
         streamStarted: false,
         accounted,
@@ -280,8 +288,8 @@ async function settleQuota(exchange: Exchange, clientGone: boolean): Promise<voi
   quota.settled = true;
   if (!ctx.usage && quota.upstreamUsage) {
     recordUsage(exchange, quota.upstreamUsage);
-  } else if (!ctx.usage && quota.upstreamCalled && (clientGone || quota.streamedTokens > 0)) {
-    recordUsage(exchange, makeUsage(quota.promptTokens, quota.streamedTokens), true);
+  } else if (!ctx.usage && quota.upstreamCalled && (clientGone || quota.streamed.tokens > 0)) {
+    recordUsage(exchange, makeUsage(quota.promptTokens, quota.streamed.tokens), true);
   }
   try {
     await deps.quotaStore.settle(quota.reservation, ctx.usage?.totalTokens ?? 0);
@@ -300,7 +308,7 @@ async function* meterUpstream(
   chunks: AsyncIterable<ChatChunk>,
 ): AsyncGenerator<ChatChunk> {
   for await (const chunk of chunks) {
-    if (chunk.type === 'delta') quota.streamedTokens += estimateTokens(chunk.content);
+    if (chunk.type === 'delta') quota.streamed.add(chunk.content);
     else quota.upstreamUsage = chunk.usage;
     yield chunk;
   }
@@ -338,7 +346,7 @@ async function* streamEvents(
       ctx.finishReason = chunk.finishReason;
       // Without the upstream's final usage, the output filter cut the stream short: charge what
       // the upstream generated up to that point, as for a disconnect.
-      const usage = quota.upstreamUsage ?? makeUsage(quota.promptTokens, quota.streamedTokens);
+      const usage = quota.upstreamUsage ?? makeUsage(quota.promptTokens, quota.streamed.tokens);
       recordUsage(exchange, usage, quota.upstreamUsage === undefined);
       await settleQuota(exchange, false);
       countOutcome('success');

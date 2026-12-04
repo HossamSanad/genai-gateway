@@ -275,6 +275,25 @@ describe('AnthropicProvider.chatStream', () => {
     expect(upstream.requests[0]?.headers.accept).toBe('text/event-stream');
   });
 
+  it('estimates missing output tokens from the whole streamed text, across delta boundaries', async () => {
+    upstream = await FakeUpstream.start(
+      sse([
+        event('message_start', { message: { usage: { input_tokens: 4 } } }),
+        textDelta('Hel'),
+        textDelta('lo wor'),
+        textDelta('ld!'),
+        event('message_delta', { delta: { stop_reason: 'end_turn' } }),
+        event('message_stop', {}),
+      ]),
+    );
+    const chunks = await collect(provider().chatStream(req, ctx()));
+    expect(chunks.at(-1)).toEqual({
+      type: 'done',
+      finishReason: 'stop',
+      usage: { promptTokens: 4, completionTokens: estimateTokens('Hello world!'), totalTokens: 7 },
+    });
+  });
+
   it('maps the final stop reason and ignores non-text deltas and unknown events', async () => {
     upstream = await FakeUpstream.start(
       sse([

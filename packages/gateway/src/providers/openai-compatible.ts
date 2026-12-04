@@ -18,7 +18,7 @@ import {
   type HttpProviderDeps,
 } from './http.js';
 import type { CallContext, Provider } from './provider.js';
-import { estimatePromptTokens, estimateTokens } from './tokens.js';
+import { TokenCounter, estimatePromptTokens, estimateTokens } from './tokens.js';
 
 export type { HttpProviderDeps } from './http.js';
 
@@ -89,7 +89,8 @@ export class OpenAiCompatibleProvider implements Provider {
 
   async *chatStream(req: ChatRequest, ctx: CallContext): AsyncGenerator<ChatChunk> {
     const response = await this.post(req, ctx, true);
-    let content = '';
+    // Counted as it streams, not kept: only needed if the upstream reports no usage.
+    const completion = new TokenCounter();
     let finishReason: FinishReason | undefined;
     let usage: Usage | undefined;
     for await (const event of readSse(response, ctx.signal, this.label)) {
@@ -97,7 +98,7 @@ export class OpenAiCompatibleProvider implements Provider {
         yield {
           type: 'done',
           finishReason: finishReason ?? 'stop',
-          usage: usage ?? estimateUsage(req, content),
+          usage: usage ?? makeUsage(estimatePromptTokens(req.messages), completion.tokens),
         };
         return;
       }
@@ -108,7 +109,7 @@ export class OpenAiCompatibleProvider implements Provider {
       if (choice.finish_reason) finishReason = mapFinishReason(choice.finish_reason);
       const delta = choice.delta?.content;
       if (delta) {
-        content += delta;
+        completion.add(delta);
         yield { type: 'delta', content: delta };
       }
     }

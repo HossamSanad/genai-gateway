@@ -322,7 +322,7 @@ describe('content filter through the gateway', () => {
     expect(chunks.at(-1)?.choices[0]?.finish_reason).toBe('content_filter');
 
     const promptTokens = estimatePromptTokens([{ role: 'user', content }]);
-    const completionTokens = provider.streamedDeltas.reduce((n, d) => n + estimateTokens(d), 0);
+    const completionTokens = estimateTokens(provider.streamedDeltas.join(''));
     // The upstream call was abandoned at the block, before the mock's final chunk.
     expect(provider.streamedDeltas.join('')).not.toContain(' now');
     expect(chunks.at(-1)?.usage).toEqual({
@@ -335,6 +335,31 @@ describe('content filter through the gateway', () => {
     );
     const access = gateway.logs.find((l) => l.msg === 'request completed');
     expect(access).toMatchObject({ promptTokens, completionTokens, usageEstimated: true });
+  });
+
+  it('estimates a cut stream from the whole generated text, not per chunk, when chunks split words', async () => {
+    const splitting: Provider = {
+      id: 'mock',
+      chat: () => Promise.reject(new Error('not used')),
+      async *chatStream() {
+        await Promise.resolve();
+        yield* [
+          { type: 'delta', content: 'Hel' },
+          { type: 'delta', content: 'lo wor' },
+          { type: 'delta', content: 'ld PINE' },
+          { type: 'delta', content: 'APPLE' },
+        ] satisfies ChatChunk[];
+        yield { type: 'delta', content: ' never reached' };
+      },
+    };
+    start(splitting);
+    const content = 'hi';
+    const res = await chat(content, { stream: true });
+    const { chunks } = streamed(res.body);
+    expect(chunks.at(-1)?.choices[0]?.finish_reason).toBe('content_filter');
+    // "Hello", "world", "PINEAPPLE": the per-chunk sum would have charged 6.
+    expect(estimateTokens(provider.streamedDeltas.join(''))).toBe(3);
+    expect(chunks.at(-1)?.usage?.completion_tokens).toBe(3);
   });
 
   it('charges the upstream usage when the upstream itself ends a stream as content_filter', async () => {

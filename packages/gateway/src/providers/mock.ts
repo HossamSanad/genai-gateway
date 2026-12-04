@@ -11,7 +11,7 @@ import {
   type RandomSource,
 } from '../domain/index.js';
 import type { CallContext, Provider } from './provider.js';
-import { estimatePromptTokens, estimateTokens } from './tokens.js';
+import { TokenCounter, estimatePromptTokens, estimateTokens } from './tokens.js';
 
 const SEGMENT = /\s*\S+/g;
 
@@ -57,20 +57,20 @@ export class MockProvider implements Provider {
   async *chatStream(req: ChatRequest, ctx: CallContext): AsyncIterable<ChatChunk> {
     await this.beforeCall(ctx.signal);
     const { segments, finishReason } = this.generate(req);
-    let completionTokens = 0;
+    const completion = new TokenCounter();
     for (const [index, segment] of segments.entries()) {
       if (index > 0) await sleep(this.deps.clock, this.config.chunkDelayMs, ctx.signal);
       throwIfAborted(ctx.signal);
       if (index === this.config.streamFailAfterChunks) {
         throw this.injectedFailure();
       }
-      completionTokens += estimateTokens(segment);
+      completion.add(segment);
       yield { type: 'delta', content: segment };
     }
     yield {
       type: 'done',
       finishReason,
-      usage: makeUsage(estimatePromptTokens(req.messages), completionTokens),
+      usage: makeUsage(estimatePromptTokens(req.messages), completion.tokens),
     };
   }
 

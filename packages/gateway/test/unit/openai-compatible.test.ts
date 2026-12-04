@@ -369,6 +369,17 @@ describe('OpenAiCompatibleProvider.chatStream', () => {
     });
   });
 
+  it('estimates a missing usage from the whole text, also when deltas split a word', async () => {
+    const deltas = ['Hel', 'lo wor', 'ld', ', ', 'naï', 've!'];
+    upstream = await FakeUpstream.start(
+      sse([...deltas.map((content) => chunk({ content })), chunk({}, 'stop'), 'data: [DONE]\n\n']),
+    );
+    const chunks = await collect(provider().chatStream(req, ctx()));
+    // Hello, world, ",", "na", "ï", "ve", "!" -- not the per-delta sum, which would count 10.
+    expect(estimateTokens(deltas.join(''))).toBe(7);
+    expect(chunks.at(-1)).toMatchObject({ type: 'done', usage: { completionTokens: 7 } });
+  });
+
   it('fails a stream that ends cleanly before [DONE] instead of reporting success', async () => {
     upstream = await FakeUpstream.start(sse([chunk({ content: 'Hel' }), chunk({}, 'stop')]));
     const seen: ChatChunk[] = [];
