@@ -84,7 +84,7 @@ describe('content filter on tool traffic (non-streaming)', () => {
         ),
       ),
     ).toBe(true);
-    // `-` is `-`: the raw text has no match, the decoded view has.
+    // `\u002d` is `-`: the raw text has no match, the decoded view has.
     expect(
       blocked(() =>
         filter.onRequest(

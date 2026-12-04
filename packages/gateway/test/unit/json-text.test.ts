@@ -12,7 +12,7 @@ import {
 const awkwardString = fc
   .array(
     fc.oneof(
-      fc.constantFrom('"', '\\', '/', '\n', '\r', '\t', '\b', '\f', '\u0000', '\u001f', ' '),
+      fc.constantFrom('"', '\\', '/', '\n', '\r', '\t', '\b', '\f', '\u0000', '\u001f', '\u2028'),
       fc.constantFrom('é', '日本', '😀', '\ud800', '\udfff', '<', '>', 'u003c'),
       fc.string({ maxLength: 4 }),
     ),

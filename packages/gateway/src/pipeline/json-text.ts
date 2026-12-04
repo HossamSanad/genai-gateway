@@ -89,7 +89,7 @@ const HEX_DIGIT = /^[0-9a-fA-F]$/;
 
 /**
  * Streaming "decoded view" of JSON text: inside string literals, escape sequences are replaced
- * by the characters they denote (`A` → `A`, `\"` → `"`); everything else, including the
+ * by the characters they denote (`\u0041` → `A`, `\"` → `"`); everything else, including the
  * quotes and the text outside strings, passes through unchanged. It is lexical, so it also works
  * on a prefix of a document or on text that is not valid JSON (an invalid escape passes through
  * as written). The content filter evaluates this view, because escapes would otherwise hide a

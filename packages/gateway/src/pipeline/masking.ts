@@ -18,9 +18,9 @@ const ENTITIES = 'EMAIL|PHONE|IBAN|CARD';
 const INTEGER = /^-?\d+$/;
 
 /**
- * How a placeholder may be written inside JSON text: `<` and `>` literally or as the `<` /
- * `>` escapes some JSON encoders emit by default (Go's, hence Ollama's, among them). The
- * placeholder's other characters never need escaping.
+ * How a placeholder may be written inside JSON text: `<` and `>` literally or as the `\u003c` /
+ * `\u003e` escapes some JSON encoders emit by default (Go's `encoding/json` among them, which
+ * Ollama is written with). The placeholder's other characters never need escaping.
  */
 const JSON_OPENERS = ['<', '\\u003c', '\\u003C'] as const;
 const JSON_CLOSERS = ['>', '\\u003e', '\\u003E'] as const;
@@ -90,7 +90,7 @@ export class MaskingSession {
 
   /**
    * Masks JSON text (tool-call arguments, tool results) by its decoded string values and its
-   * integers, so an escape such as `@` cannot hide an e-mail address and a card number
+   * integers, so an escape such as `\u0040` cannot hide an e-mail address and a card number
    * written as a JSON number is caught too (it becomes a string holding the placeholder).
    * Object keys are masked like values: a key is only rewritten when it is itself PII (a map
    * keyed by e-mail address), which no schema-defined key is. Every other byte is kept. Text
@@ -145,8 +145,8 @@ export class MaskingSession {
  * Restores placeholders in a stream of text fragments. A placeholder can be split anywhere, so
  * the longest suffix of the received text that is a proper prefix of one of the session's
  * placeholder forms is held back and everything before it is emitted at once. Every form starts
- * with `<` or `<`, and neither occurs inside a form (the only other backslash begins the
- * closing `>`, which no form starts with), so no occurrence can straddle the cut: one that
+ * with `<` or `\u003c`, and neither occurs inside a form (the only other backslash begins the
+ * closing `\u003e`, which no form starts with), so no occurrence can straddle the cut: one that
  * started before it would make an earlier suffix a form prefix (or be complete already). The
  * hold-back is therefore both safe and minimal, and never longer than the longest form minus one
  * character.
