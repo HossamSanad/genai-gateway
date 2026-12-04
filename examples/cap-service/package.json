@@ -1,0 +1,27 @@
+{
+  "name": "genai-gateway-cap-example",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A minimal SAP CAP service that calls genai-gateway through the SDK",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "cds-serve"
+  },
+  "dependencies": {
+    "@genai-gateway/sdk": "file:../../packages/sdk",
+    "@sap/cds": "^10.2.2"
+  },
+  "cds": {
+    "requires": {
+      "genai-gateway": {
+        "credentials": {
+          "url": "http://localhost:8080",
+          "model": "default"
+        }
+      }
+    }
+  }
+}
