@@ -280,7 +280,7 @@ npm test                 # unit and integration tests; Redis tests use REDIS_URL
 npm run test:coverage    # the same with coverage thresholds
 npm run typecheck && npm run lint && npm run format:check
 npm run examples:smoke   # starts the gateway and runs the examples against it
-npm run bench:ci         # benchmark CI profile with assertions, about three minutes
+npm run bench:ci         # benchmark CI profile with assertions, about 90 seconds
 npm run generate-api-key # a new tenant key and the hash to put in the config
 ```
 

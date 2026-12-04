@@ -1,4 +1,4 @@
-// Fast benchmark subset for CI (about three minutes). Asserts correctness properties and coarse
+// Fast benchmark subset for CI (about 90 seconds). Asserts correctness properties and coarse
 // budgets only: absolute latency and throughput depend on the machine and are not asserted.
 // Exits non-zero if any check fails.
 //

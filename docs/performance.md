@@ -46,7 +46,7 @@ cd bench
 npm run bench                       # every scenario, about 25 minutes; builds the gateway first
 npm run bench -- overhead streaming # selected scenarios: overhead streaming soak ratelimit shutdown backpressure
 npm run tables                      # the tables below, printed from bench/results/*.json
-npm run ci                          # fast subset with assertions, about three minutes
+npm run ci                          # fast subset with assertions, about 90 seconds
 ```
 
 `bench/` is a separate npm package with its own lockfile, outside the root `workspaces` glob

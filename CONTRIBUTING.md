@@ -13,15 +13,15 @@ npm run build
 
 ## Commands
 
-| Command                                                | What it does                                               |
-| ------------------------------------------------------ | ---------------------------------------------------------- |
-| `npm test`                                             | Unit and integration tests of both packages (vitest)       |
-| `npm run test:coverage`                                | The same, failing below the coverage thresholds            |
-| `npm run typecheck`, `npm run lint`                    | TypeScript (strict) and ESLint                             |
-| `npm run format` / `npm run format:check`              | Prettier                                                   |
-| `npm run examples:smoke`                               | Starts the built gateway and runs the examples against it  |
-| `npm run bench:ci`                                     | Benchmark CI profile with assertions (about three minutes) |
-| `GATEWAY_CONFIG=gateway.config.example.yaml npm start` | Runs the built gateway with the example config             |
+| Command                                                | What it does                                              |
+| ------------------------------------------------------ | --------------------------------------------------------- |
+| `npm test`                                             | Unit and integration tests of both packages (vitest)      |
+| `npm run test:coverage`                                | The same, failing below the coverage thresholds           |
+| `npm run typecheck`, `npm run lint`                    | TypeScript (strict) and ESLint                            |
+| `npm run format` / `npm run format:check`              | Prettier                                                  |
+| `npm run examples:smoke`                               | Starts the built gateway and runs the examples against it |
+| `npm run bench:ci`                                     | Benchmark CI profile with assertions (about 90 seconds)   |
+| `GATEWAY_CONFIG=gateway.config.example.yaml npm start` | Runs the built gateway with the example config            |
 
 CI runs all of these except `npm start`; a change is ready when they pass locally.
 
