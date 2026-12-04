@@ -126,6 +126,57 @@ describe('POST /v1/chat/completions (non-streaming)', () => {
     expect(all).not.toContain('gk_test_demo_key');
   });
 
+  it('never logs tool names, arguments or results, streamed or not', async () => {
+    gateway = createTestGateway();
+    // Needles contain spaces, so they cannot collide with random ids or hashes.
+    const tools = [
+      {
+        type: 'function',
+        function: {
+          name: 'secret_tool_name',
+          description: 'SECRET TOOL DESCRIPTION',
+          parameters: { type: 'object', properties: { q: { type: 'string' } } },
+        },
+      },
+    ];
+    const history = [
+      { role: 'user', content: 'call:secret_tool_name q="SECRET ARGUMENT VALUE"' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: 'call_1',
+            type: 'function',
+            function: { name: 'secret_tool_name', arguments: '{"q":"SECRET HISTORY ARGUMENT"}' },
+          },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: 'SECRET TOOL RESULT' },
+      { role: 'user', content: 'call:secret_tool_name q="SECRET ARGUMENT VALUE"' },
+    ];
+    for (const stream of [false, true]) {
+      const res = await chat({ model: 'default', stream, messages: history, tools });
+      expect(res.statusCode).toBe(200);
+      // Streamed, the value is split across argument fragments.
+      if (!stream) expect(res.body).toContain('SECRET ARGUMENT VALUE');
+      await chat({ model: 'broken', stream, messages: history, tools });
+      await chat({ model: 'default', stream, messages: history.slice(0, 2), tools });
+    }
+    const all = gateway.rawLogs.join('');
+    for (const needle of [
+      'secret_tool_name',
+      'SECRET TOOL DESCRIPTION',
+      'SECRET ARGUMENT VALUE',
+      'SECRET HISTORY ARGUMENT',
+      'SECRET TOOL RESULT',
+    ]) {
+      expect(all).not.toContain(needle);
+    }
+    const access = gateway.logs.filter((l) => l.msg === 'request completed');
+    expect(access.filter((l) => l.status === 200).map((l) => l.toolCalls)).toEqual([1, 1]);
+  });
+
   it('reuses a well-formed inbound x-request-id and replaces a malformed one', async () => {
     gateway = createTestGateway();
     const reused = await chat(hello, { ...auth(), 'x-request-id': 'trace-123' });

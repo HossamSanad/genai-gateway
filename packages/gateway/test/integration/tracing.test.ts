@@ -218,6 +218,55 @@ describe('OpenTelemetry tracing', () => {
     expectNoContent(leakCandidates);
   });
 
+  it.each([false, true])(
+    'records the tool_calls finish reason and a call count, never tool names, arguments or results (stream: %s)',
+    async (stream) => {
+      tracedGateway();
+      const res = await chat({
+        model: 'default',
+        stream,
+        messages: [
+          { role: 'user', content: 'call:secret_tool_name q="SECRET ARGUMENT VALUE"' },
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                id: 'call_1',
+                type: 'function',
+                function: {
+                  name: 'secret_tool_name',
+                  arguments: '{"q":"SECRET HISTORY ARGUMENT"}',
+                },
+              },
+            ],
+          },
+          { role: 'tool', tool_call_id: 'call_1', content: 'SECRET TOOL RESULT' },
+          { role: 'user', content: 'call:secret_tool_name q="SECRET ARGUMENT VALUE"' },
+        ],
+        tools: [
+          {
+            type: 'function',
+            function: { name: 'secret_tool_name', description: 'SECRET TOOL DESCRIPTION' },
+          },
+        ],
+      });
+      expect(res.statusCode).toBe(200);
+      expect(rootSpan().attributes).toMatchObject({
+        'gen_ai.response.finish_reasons': ['tool_calls'],
+        'gateway.response.tool_calls': 1,
+      });
+      expectNoContent([
+        ...leakCandidates,
+        'secret_tool_name',
+        'SECRET TOOL DESCRIPTION',
+        'SECRET ARGUMENT VALUE',
+        'SECRET HISTORY ARGUMENT',
+        'SECRET TOOL RESULT',
+      ]);
+    },
+  );
+
   it('fails the root span on 5xx with the error code only, and marks a mid-stream failure', async () => {
     tracedGateway();
     expect(
