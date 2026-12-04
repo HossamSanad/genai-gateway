@@ -1,0 +1,71 @@
+# A local Ollama model behind the gateway, with the mock provider as fallback. See README.md.
+#
+#   ollama serve                      # another terminal
+#   ollama pull qwen2.5:1.5b
+#   npm run build && GATEWAY_CONFIG=examples/ollama/gateway.config.yaml npm start
+#
+# OLLAMA_BASE_URL, OLLAMA_MODEL, PORT and TIMEOUT_MS override the defaults below.
+
+server:
+  host: ${HOST:-127.0.0.1}
+  port: ${PORT:-8080}
+  shutdownDelayMs: 0
+  shutdownGraceMs: 10000
+
+providers:
+  # Ollama's OpenAI-compatible endpoint; it needs no key. Ollama ignores tool_choice and
+  # parallel_tool_calls, so the gateway applies them itself (docs/adr/0018-tool-calling.md).
+  - id: ollama
+    type: openai-compatible
+    baseUrl: ${OLLAMA_BASE_URL:-http://localhost:11434/v1}
+    toolChoice: emulated
+  - id: mock
+    type: mock
+
+models:
+  # The alias the other examples use: Ollama first, the mock when Ollama is down or its circuit
+  # is open.
+  - alias: default
+    targets:
+      - { provider: ollama, model: '${OLLAMA_MODEL:-qwen2.5:1.5b}' }
+      - { provider: mock, model: mock-1 }
+  # Ollama only, so a failure shows as an error instead of a mock answer.
+  - alias: ollama
+    targets:
+      - { provider: ollama, model: '${OLLAMA_MODEL:-qwen2.5:1.5b}' }
+
+resilience:
+  # Bounds a non-streamed answer as a whole and, for streams, the wait for each chunk. The first
+  # request after Ollama starts also loads the model, which takes a few seconds.
+  timeoutMs: ${TIMEOUT_MS:-60000}
+  maxRetries: 1
+  backoffBaseMs: 100
+  backoffMaxMs: 1000
+  circuit: { failureThreshold: 3, cooldownMs: 10000 }
+
+templates:
+  - id: summarize
+    messages:
+      - { role: system, content: 'You summarize text in three short bullet points.' }
+      - { role: user, content: '{{text}}' }
+
+contentFilter:
+  rules:
+    - id: no-secrets
+      pattern: 'BEGIN (RSA|EC|OPENSSH) PRIVATE KEY'
+      flags: i
+      action: block
+      applyTo: both
+
+tenants:
+  - id: demo
+    name: Demo tenant
+    # Demo key for local use only: gk_demo_local_development_only
+    apiKeyHashes: ['9a16888478cf57e06ad10c98a90fdab86f3b0923c8c2ebd2cd8f7373c7c7ac4a']
+    allowedModels: ['default', 'ollama']
+    rateLimit: { requestsPerMinute: 600 }
+    quota: { tokensPerDay: 2000000 }
+    pipeline: { masking: true, contentFilter: true }
+
+limits:
+  store: memory

@@ -29,8 +29,9 @@ providers:
     failWith: server
   # Real providers: uncomment, export the key variable, and reference them from a model alias.
   # - { id: openai, type: openai-compatible, baseUrl: https://api.openai.com/v1, apiKeyEnv: OPENAI_API_KEY }
-  # A local OpenAI-compatible server (Ollama, vLLM, LM Studio) needs no key:
-  # - { id: ollama, type: openai-compatible, baseUrl: http://localhost:11434/v1 }
+  # A local OpenAI-compatible server (Ollama, vLLM, LM Studio) needs no key. Ollama ignores
+  # tool_choice, so the gateway emulates it (see examples/ollama):
+  # - { id: ollama, type: openai-compatible, baseUrl: http://localhost:11434/v1, toolChoice: emulated }
   # Anthropic requires max_tokens; defaultMaxTokens (default 4096) is sent when a request sets none.
   # - { id: anthropic, type: anthropic, baseUrl: https://api.anthropic.com, apiKeyEnv: ANTHROPIC_API_KEY, defaultMaxTokens: 4096 }
 

@@ -9,6 +9,9 @@ import { rawTestConfig } from '../helpers/fixtures.js';
 const EXAMPLE_CONFIG = fileURLToPath(
   new URL('../../../../gateway.config.example.yaml', import.meta.url),
 );
+const OLLAMA_EXAMPLE_CONFIG = fileURLToPath(
+  new URL('../../../../examples/ollama/gateway.config.yaml', import.meta.url),
+);
 
 function problemsOf(fn: () => unknown): readonly string[] {
   try {
@@ -193,6 +196,45 @@ templates:
     expect(problemsOf(() => parseConfig(withAnthropic({ defaultMaxTokens: 0 }), {}))).toEqual([
       expect.stringMatching(/^providers\[\d+\]\.defaultMaxTokens: /),
     ]);
+  });
+
+  it('loads the Ollama example config, which emulates tool_choice', () => {
+    const config = loadConfig(OLLAMA_EXAMPLE_CONFIG, {});
+    expect(config.providers[0]).toEqual({
+      id: 'ollama',
+      type: 'openai-compatible',
+      baseUrl: 'http://localhost:11434/v1',
+      toolChoice: 'emulated',
+    });
+    expect(config.models.map((m) => m.targets.map((t) => t.provider))).toEqual([
+      ['ollama', 'mock'],
+      ['ollama'],
+    ]);
+  });
+
+  it('accepts native or emulated toolChoice on openai-compatible providers only', () => {
+    const withProvider = (provider: Record<string, unknown>) => {
+      const raw = rawTestConfig();
+      (raw.providers as Record<string, unknown>[]).push({ id: 'extra', ...provider });
+      return raw;
+    };
+    const local = { type: 'openai-compatible', baseUrl: 'http://localhost:11434/v1' };
+    for (const toolChoice of ['native', 'emulated']) {
+      expect(
+        parseConfig(withProvider({ ...local, toolChoice }), {}).providers.at(-1),
+      ).toMatchObject({ toolChoice });
+    }
+    expect(
+      problemsOf(() => parseConfig(withProvider({ ...local, toolChoice: 'ignored' }), {})),
+    ).toEqual([expect.stringMatching(/^providers\[\d+\]\.toolChoice: /)]);
+    expect(
+      problemsOf(() =>
+        parseConfig(
+          withProvider({ type: 'anthropic', apiKeyEnv: 'K', toolChoice: 'emulated' }),
+          {},
+        ),
+      ),
+    ).toHaveLength(1);
   });
 
   it('requires backoffMaxMs >= backoffBaseMs', () => {

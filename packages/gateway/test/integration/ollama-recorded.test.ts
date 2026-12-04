@@ -49,7 +49,7 @@ const tools = [
   },
 ];
 
-async function start(fixture: OllamaFixture) {
+async function start(fixture: OllamaFixture, toolChoice?: 'native' | 'emulated') {
   upstream = await FakeUpstream.start(replayOllama(fixture));
   const raw = rawTestConfig();
   raw.server = { port: 0, bodyLimitBytes: 65_536 };
@@ -59,6 +59,7 @@ async function start(fixture: OllamaFixture) {
       id: 'ollama',
       type: 'openai-compatible',
       baseUrl: `${upstream.url}/v1`,
+      ...(toolChoice ? { toolChoice } : {}),
     },
   ];
   raw.models = [
@@ -215,6 +216,20 @@ describe('recorded Ollama traffic through the gateway', () => {
     });
     expect(upstream.requests[0]?.body).toMatchObject({ tool_choice: 'none' });
     expect(res.json()).toMatchObject({ choices: [{ finish_reason: 'tool_calls' }] });
+  });
+
+  it('emulated, tool_choice none offers Ollama no tools', async () => {
+    await start('tool-choice-required', 'emulated');
+    const res = await chat({
+      messages: [{ role: 'user', content: 'What is 2 + 2? Answer in one word.' }],
+      tools,
+      tool_choice: 'none',
+    });
+    expect(upstream.requests[0]?.body).not.toHaveProperty('tools');
+    expect(upstream.requests[0]?.body).not.toHaveProperty('tool_choice');
+    expect(res.json()).toMatchObject({
+      choices: [{ message: { content: '4' }, finish_reason: 'stop' }],
+    });
   });
 
   it('a model that is not pulled is not_found: no retry, straight to the fallback', async () => {

@@ -42,13 +42,31 @@ requests produce the same domain values and wire output as before.
 | Concern               | OpenAI-compatible                                                                                                                                                                                                                                           | Anthropic                                                                                                                                                                                                         |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Tool definitions      | Passed through (`strict` included)                                                                                                                                                                                                                          | `{ name, description, input_schema }`; `input_schema` defaults to `{ type: object, properties: {} }` and gets `type: object` when missing; `strict` is not sent                                                   |
-| `tool_choice`         | Passed through                                                                                                                                                                                                                                              | `auto` → `auto`, `required` → `any`, a function → `{ type: tool, name }`, `none` → `{ type: none }`                                                                                                               |
-| `parallel_tool_calls` | Passed through                                                                                                                                                                                                                                              | `false` → `disable_parallel_tool_use: true` on the tool choice (not with `none`)                                                                                                                                  |
+| `tool_choice`         | Passed through, or emulated (below)                                                                                                                                                                                                                         | `auto` → `auto`, `required` → `any`, a function → `{ type: tool, name }`, `none` → `{ type: none }`                                                                                                               |
+| `parallel_tool_calls` | Passed through, or emulated (below)                                                                                                                                                                                                                         | `false` → `disable_parallel_tool_use: true` on the tool choice (not with `none`)                                                                                                                                  |
 | Calls in history      | `tool_calls`, `content: null` when there is no text                                                                                                                                                                                                         | `tool_use` blocks after the text, arguments parsed into `input`                                                                                                                                                   |
 | Tool results          | `role: tool` messages                                                                                                                                                                                                                                       | `tool_result` blocks in a user turn; consecutive results share one turn, and user text that follows joins it after the results, so roles alternate                                                                |
 | Calls in a response   | `message.tool_calls`; arguments as an object are serialised; a missing id is generated; a call without a name is `server`                                                                                                                                   | `tool_use` blocks, `input` re-serialised as JSON                                                                                                                                                                  |
-| Finish reason         | `tool_calls` whenever calls were made (some Ollama versions report `stop`), `length` and `content_filter` kept                                                                                                                                              | `stop_reason: tool_use` → `tool_calls`                                                                                                                                                                            |
+| Finish reason         | `tool_calls` whenever calls were made (older Ollama versions report `stop`), `length` and `content_filter` kept                                                                                                                                             | `stop_reason: tool_use` → `tool_calls`                                                                                                                                                                            |
 | Streamed calls        | Fragments re-indexed: a fragment continues a call when its `index` is known and it has no other `id`, or, without `index`, when it carries neither id nor name, or the latest call's id; anything else starts a new call, so two calls never share an index | `content_block_start` (tool_use) gives id and name, `input_json_delta` the arguments; the index counts tool blocks only; a block that streams no input is closed with `{}`, matching the non-streamed `input: {}` |
+
+**Servers that ignore `tool_choice`.** Ollama 0.40.19 accepts `tool_choice` and
+`parallel_tool_calls` and ignores both: with qwen2.5:1.5b it called a tool in 10 of 10 requests
+under `none`, called the other tool under a named choice, answered in text under `required`, and
+made two calls in 10 of 10 requests under `parallel_tool_calls: false` (captured in
+`packages/gateway/test/fixtures/ollama`). Passing them through would let a client that asked for no
+call receive one. An `openai-compatible` provider therefore takes `toolChoice: native` (the
+default: sent as they are) or `emulated`, where neither field is sent and the gateway applies them
+itself as far as it can: `none` offers the upstream no tools (exact), a named function offers only
+that tool (the model can call no other, but may still answer in text), `auto` and `required` offer
+all tools (`required` is not enforced), and `parallel_tool_calls: false` keeps the first call of
+the response and drops the others, streamed or not (they were generated, so they are charged).
+With the live model, `none` went from 10 of 10 requests calling a tool to 0 of 10, and
+`parallel_tool_calls: false` from 10 of 10 responses with two calls to 10 of 10 with one. A named
+choice is weaker than on OpenAI: asked "What time is it?" with only `get_time` offered, the model
+called it in 5 of 10 requests and answered in text otherwise (with every tool offered it called
+`get_time` in 10 of 10), so emulation guarantees that no other tool is called, not that the named
+one is.
 
 Malformed argument JSON from an upstream is passed through unchanged: the client decides what to
 do with it. A stream that ends without its terminator fails as before, also in the middle of a
@@ -113,6 +131,9 @@ or a log field. The root span carries `gateway.response.tool_calls` (a count) an
   next call starts or the stream ends, like text.
 - Cost: usage is computed on what the provider saw, so masked arguments are charged as
   placeholders; the estimates are the gateway's tokeniser, not the provider's.
+- Cost: on a provider with `toolChoice: emulated`, `required` is a request the model may ignore,
+  and a named choice only narrows the tools offered; the client still gets `finish_reason: stop`
+  with text in those cases, as the SDK's loop expects.
 - Cost: a client that ignores the finish reason may execute a call the filter cut or the token
   limit truncated. The SDK documents that calls are executed only on `tool_calls`.
 
@@ -144,4 +165,9 @@ Deliberately not supported:
   the call, and arguments stop streaming.
 - Flushing a call's masking hold-back when the next call starts: no effect for well-formed calls,
   wrong for upstreams that interleave calls.
+- For servers that ignore `tool_choice`: checking the response against it and failing the
+  attempt (to retry or fall back). A stream would have to be buffered until it is known whether a
+  call comes, the failure would count against a healthy target's circuit breaker, and a retry
+  costs a full generation with no better odds. Rejecting `required` and named choices for such a
+  provider would break fallback chains whose later targets honour them.
 - Labelling metrics or spans with tool names: client-supplied and unbounded.

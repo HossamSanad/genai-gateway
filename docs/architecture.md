@@ -369,12 +369,16 @@ interface CallContext {
   adapter holds the streamed text. Tools, `tool_choice`, `parallel_tool_calls`, calls in history
   (`content: null` when there is no text) and tool results are sent as they are. Response calls:
   arguments sent as an object are serialised, a missing id is generated, a call without a name
-  is `server`; the finish reason is `tool_calls` whenever calls were made (some Ollama versions
-  report `stop`). Streamed `delta.tool_calls` fragments are re-indexed (`ToolCallIndexer`): a
+  is `server`; the finish reason is `tool_calls` whenever calls were made (older Ollama versions
+  report `stop`). `toolChoice: emulated` (provider config) is for servers that ignore
+  `tool_choice` and `parallel_tool_calls`, as Ollama 0.40.19 does: neither is sent, `none` offers
+  no tools, a named function only that tool, and with `parallel_tool_calls: false` only the first
+  call of the response is kept ([ADR 0018](adr/0018-tool-calling.md)). Streamed `delta.tool_calls` fragments are re-indexed (`ToolCallIndexer`): a
   fragment continues a call when its `index` is known and it carries no other id, or, without
   `index`, when it carries neither id nor name, or the latest call's id; anything else starts a
-  new call under a new index, so whole calls sent in one fragment without `index` (some Ollama
-  versions) or an `index` reused for another call never merge two calls. Malformed argument JSON
+  new call under a new index, so whole calls sent in one fragment without `index` (older Ollama
+  versions; 0.40.19 sends each call whole with its `index`) or an `index` reused for another call
+  never merge two calls. Malformed argument JSON
   is passed through unchanged.
 - `anthropic` — `POST {baseUrl}/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`.
   Lifts system messages into the top-level `system` field and merges consecutive same-role turns;
@@ -849,6 +853,13 @@ providers:
       type: openai-compatible,
       baseUrl: https://api.openai.com/v1,
       apiKeyEnv: OPENAI_API_KEY,
+    }
+  # A local Ollama: no key; it ignores tool_choice, so the gateway emulates it (default: native)
+  - {
+      id: ollama,
+      type: openai-compatible,
+      baseUrl: http://localhost:11434/v1,
+      toolChoice: emulated,
     }
   - {
       id: anthropic,

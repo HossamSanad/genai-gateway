@@ -91,6 +91,12 @@ const openAiCompatibleProviderSchema = z.strictObject({
   baseUrl: httpUrl,
   /** Optional because local servers such as Ollama need no key. */
   apiKeyEnv: envVarName.optional(),
+  /**
+   * `native` (the default) sends `tool_choice` and `parallel_tool_calls` as they are. `emulated` is for servers
+   * that ignore them (Ollama): the gateway applies them itself, as far as it can (see
+   * docs/adr/0018-tool-calling.md).
+   */
+  toolChoice: z.enum(['native', 'emulated']).optional(),
 });
 
 const anthropicProviderSchema = z.strictObject({

@@ -10,6 +10,7 @@ import {
 } from '../../src/providers/index.js';
 import { ManualClock } from '../helpers/clock.js';
 import { FakeUpstream, dataEvent, json, sse, sseThenDrop } from '../helpers/fake-upstream.js';
+import { replayOllama, type OllamaFixture } from '../helpers/ollama-fixtures.js';
 
 let upstream: FakeUpstream;
 
@@ -523,5 +524,117 @@ describe('ToolCallIndexer', () => {
     expect(() => new ToolCallIndexer('t').next({ function: { arguments: '{}' } })).toThrow(
       /without a name/,
     );
+  });
+});
+
+describe('tool_choice against a server that ignores it (recorded Ollama 0.40.19)', () => {
+  const orderTools = [
+    {
+      name: 'lookup_order',
+      description: 'Finds the orders placed with an e-mail address.',
+      parameters: {
+        type: 'object',
+        properties: { email: { type: 'string' } },
+        required: ['email'],
+      },
+    },
+    { name: 'get_time', description: 'Returns the current time in UTC.' },
+  ];
+  const ask = (extra: Partial<ChatRequest>): ChatRequest => ({
+    model: 'qwen2.5:1.5b',
+    messages: [{ role: 'user', content: 'Where is my order, and what time is it?' }],
+    tools: orderTools,
+    ...extra,
+  });
+  const emulating = () =>
+    new OpenAiCompatibleProvider(
+      {
+        id: 'ollama',
+        type: 'openai-compatible',
+        baseUrl: `${upstream.url}/v1`,
+        toolChoice: 'emulated',
+      },
+      undefined,
+      { fetch: globalThis.fetch, clock: new ManualClock() },
+    );
+  const sent = (i = 0) => upstream.requests[i]?.body as Record<string, unknown>;
+  const toolNames = (body: Record<string, unknown>) =>
+    (body.tools as { function: { name: string } }[] | undefined)?.map((t) => t.function.name);
+
+  it.each<[string, Partial<ChatRequest>, OllamaFixture, string[]]>([
+    ['none', { toolChoice: 'none' }, 'tool-choice-none', ['lookup_order']],
+    [
+      'a named function',
+      { toolChoice: { name: 'get_time' } },
+      'tool-choice-named',
+      ['lookup_order'],
+    ],
+    [
+      'parallel_tool_calls: false',
+      { parallelToolCalls: false },
+      'parallel-calls',
+      ['lookup_order', 'get_time'],
+    ],
+  ])('natively, %s is passed on, and Ollama ignores it', async (_name, extra, fixture, called) => {
+    upstream = await FakeUpstream.start(replayOllama(fixture));
+    const response = await provider().chat(ask(extra), ctx());
+    expect(response.toolCalls?.map((c) => c.name)).toEqual(called);
+  });
+
+  it('emulated: none sends no tools, so no call can come back', async () => {
+    upstream = await FakeUpstream.start(replayOllama('tool-choice-required'));
+    const response = await emulating().chat(
+      ask({ toolChoice: 'none', parallelToolCalls: false }),
+      ctx(),
+    );
+    expect(sent()).not.toHaveProperty('tools');
+    expect(sent()).not.toHaveProperty('tool_choice');
+    expect(sent()).not.toHaveProperty('parallel_tool_calls');
+    expect(response).toMatchObject({ content: '4', finishReason: 'stop' });
+  });
+
+  it('emulated: a named function sends only that tool, and no tool_choice', async () => {
+    upstream = await FakeUpstream.start(replayOllama('tool-choice-required'));
+    await emulating().chat(ask({ toolChoice: { name: 'get_time' } }), ctx());
+    expect(toolNames(sent())).toEqual(['get_time']);
+    expect(sent()).not.toHaveProperty('tool_choice');
+  });
+
+  it('emulated: auto and required send every tool, and no tool_choice', async () => {
+    upstream = await FakeUpstream.start(replayOllama('tool-choice-required'));
+    const response = await emulating().chat(ask({ toolChoice: 'required' }), ctx());
+    await emulating().chat(ask({ toolChoice: 'auto' }), ctx());
+    for (const i of [0, 1]) {
+      expect(toolNames(sent(i))).toEqual(['lookup_order', 'get_time']);
+      expect(sent(i)).not.toHaveProperty('tool_choice');
+    }
+    // `required` cannot be enforced: the model answered in text.
+    expect(response).toMatchObject({ content: '4', finishReason: 'stop' });
+  });
+
+  it('emulated: parallel_tool_calls false keeps the first call of a response', async () => {
+    upstream = await FakeUpstream.start(replayOllama('parallel-calls'));
+    const response = await emulating().chat(ask({ parallelToolCalls: false }), ctx());
+    expect(sent()).not.toHaveProperty('parallel_tool_calls');
+    expect(response.toolCalls?.map((c) => c.name)).toEqual(['lookup_order']);
+    expect(response.finishReason).toBe('tool_calls');
+    // Usage is what Ollama reports: the dropped call was generated, so it is charged.
+    expect(response.usage).toMatchObject({ promptTokens: 236, completionTokens: 47 });
+  });
+
+  it('emulated: parallel_tool_calls false keeps the first call of a stream', async () => {
+    upstream = await FakeUpstream.start(replayOllama('tool-call-stream'));
+    const chunks = await collect(emulating().chatStream(ask({ parallelToolCalls: false }), ctx()));
+    expect(deltas(chunks).map((d) => [d.index, d.name])).toEqual([[0, 'lookup_order']]);
+    expect(chunks.at(-1)).toMatchObject({ type: 'done', finishReason: 'tool_calls' });
+  });
+
+  it('emulated: with parallel calls allowed, both calls of the stream pass', async () => {
+    upstream = await FakeUpstream.start(replayOllama('tool-call-stream'));
+    const chunks = await collect(emulating().chatStream(ask({}), ctx()));
+    expect(deltas(chunks).map((d) => [d.index, d.name])).toEqual([
+      [0, 'lookup_order'],
+      [1, 'get_time'],
+    ]);
   });
 });

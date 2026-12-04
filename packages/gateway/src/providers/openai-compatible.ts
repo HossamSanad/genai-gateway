@@ -107,11 +107,13 @@ export class OpenAiCompatibleProvider implements Provider {
     }
     const choice = parsed.data.choices[0];
     const content = choice?.message.content ?? '';
-    const toolCalls = (choice?.message.tool_calls ?? []).map((call): ToolCall => ({
+    const generated = (choice?.message.tool_calls ?? []).map((call): ToolCall => ({
       id: nonEmpty(call.id) ?? newCallId(),
       name: this.requireName(call.function.name),
       arguments: argumentsText(call.function.arguments),
     }));
+    // Every generated call is charged, also one dropped because only one was allowed.
+    const toolCalls = this.singleCallOnly(req) ? generated.slice(0, 1) : generated;
     return {
       content,
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -119,8 +121,8 @@ export class OpenAiCompatibleProvider implements Provider {
       usage:
         toUsage(parsed.data.usage) ??
         makeUsage(
-          estimatePromptTokens(req.messages, req.tools),
-          estimateCompletionTokens({ content, toolCalls }),
+          estimatePromptTokens(req.messages, this.toolsSent(req)),
+          estimateCompletionTokens({ content, toolCalls: generated }),
         ),
     };
   }
@@ -130,6 +132,7 @@ export class OpenAiCompatibleProvider implements Provider {
     // Counted as it streams, not kept: only needed if the upstream reports no usage.
     const completion = new CompletionCounter();
     const calls = new ToolCallIndexer(this.label);
+    const singleCallOnly = this.singleCallOnly(req);
     let upstreamFinish: string | undefined;
     let usage: Usage | undefined;
     for await (const event of readSse(response, ctx.signal, this.label)) {
@@ -138,7 +141,8 @@ export class OpenAiCompatibleProvider implements Provider {
           type: 'done',
           finishReason: finishReasonFor(upstreamFinish, completion.toolCalls > 0),
           usage:
-            usage ?? makeUsage(estimatePromptTokens(req.messages, req.tools), completion.tokens),
+            usage ??
+            makeUsage(estimatePromptTokens(req.messages, this.toolsSent(req)), completion.tokens),
         };
         return;
       }
@@ -156,11 +160,30 @@ export class OpenAiCompatibleProvider implements Provider {
         const toolDelta = calls.next(fragment);
         if (!toolDelta) continue;
         completion.addToolCall(toolDelta);
+        if (singleCallOnly && toolDelta.index > 0) continue;
         yield toolDelta;
       }
     }
     // A clean EOF without the terminator is a truncated stream, not a finished one.
     throw new UpstreamError('server', `${this.label}: stream ended before [DONE]`);
+  }
+
+  private get emulatesToolChoice(): boolean {
+    return this.config.toolChoice === 'emulated';
+  }
+
+  /** With `parallel_tool_calls: false` emulated, calls after the first are dropped. */
+  private singleCallOnly(req: ChatRequest): boolean {
+    return this.emulatesToolChoice && req.parallelToolCalls === false;
+  }
+
+  /** The tools the upstream is offered: all of them, unless `tool_choice` is emulated. */
+  private toolsSent(req: ChatRequest): ChatRequest['tools'] {
+    const choice = req.toolChoice;
+    if (!req.tools || !this.emulatesToolChoice || choice === undefined) return req.tools;
+    if (choice === 'none') return undefined;
+    if (typeof choice === 'object') return req.tools.filter((tool) => tool.name === choice.name);
+    return req.tools;
   }
 
   private requireName(name: string | null | undefined): string {
@@ -181,7 +204,7 @@ export class OpenAiCompatibleProvider implements Provider {
         messages: req.messages.map(toWireMessage),
         ...(req.temperature === undefined ? {} : { temperature: req.temperature }),
         ...(req.maxTokens === undefined ? {} : { max_tokens: req.maxTokens }),
-        ...toolFields(req),
+        ...(this.emulatesToolChoice ? emulatedToolFields(this.toolsSent(req)) : toolFields(req)),
         stream,
         ...(stream ? { stream_options: { include_usage: true } } : {}),
       },
@@ -288,19 +311,33 @@ function toWireMessage(message: ChatMessage): Record<string, unknown> {
   }
 }
 
+function wireTools(tools: NonNullable<ChatRequest['tools']>): Record<string, unknown>[] {
+  return tools.map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      ...(tool.description === undefined ? {} : { description: tool.description }),
+      ...(tool.parameters === undefined ? {} : { parameters: tool.parameters }),
+      ...(tool.strict === undefined ? {} : { strict: tool.strict }),
+    },
+  }));
+}
+
+/**
+ * For servers that ignore `tool_choice` and `parallel_tool_calls`: neither is sent, and the
+ * choice is applied through the tools offered (`toolsSent`). `none` offers none, a named
+ * function only that one; `required` cannot be enforced this way and offers all of them.
+ * `parallel_tool_calls: false` is applied to the response.
+ */
+function emulatedToolFields(tools: ChatRequest['tools']): Record<string, unknown> {
+  return tools && tools.length > 0 ? { tools: wireTools(tools) } : {};
+}
+
 function toolFields(req: ChatRequest): Record<string, unknown> {
   if (!req.tools) return {};
   const choice = req.toolChoice;
   return {
-    tools: req.tools.map((tool) => ({
-      type: 'function',
-      function: {
-        name: tool.name,
-        ...(tool.description === undefined ? {} : { description: tool.description }),
-        ...(tool.parameters === undefined ? {} : { parameters: tool.parameters }),
-        ...(tool.strict === undefined ? {} : { strict: tool.strict }),
-      },
-    })),
+    tools: wireTools(req.tools),
     ...(choice === undefined
       ? {}
       : {
