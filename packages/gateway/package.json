@@ -23,7 +23,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "test:live": "vitest run --config vitest.live.config.ts"
   },
   "dependencies": {
     "@opentelemetry/api": "^1.10.0",
