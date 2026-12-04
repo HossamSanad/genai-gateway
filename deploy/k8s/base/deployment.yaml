@@ -1,0 +1,166 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: genai-gateway
+  labels:
+    app.kubernetes.io/name: genai-gateway
+    app.kubernetes.io/component: server
+spec:
+  # Starting point; the HPA owns the replica count once it is running.
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: genai-gateway
+      app.kubernetes.io/component: server
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Never go below the desired count during a rollout: a new pod must be Ready (Redis reached,
+      # see /readyz) before an old one starts draining.
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: genai-gateway
+        app.kubernetes.io/component: server
+    spec:
+      serviceAccountName: genai-gateway
+      # The gateway never talks to the Kubernetes API.
+      automountServiceAccountToken: false
+      # No Docker-link style *_SERVICE_HOST variables in the environment.
+      enableServiceLinks: false
+      # Shutdown timeline (all numbers tied together):
+      #   t=0    Pod deleted. It is removed from EndpointSlices; kube-proxy and ingress controllers
+      #          stop routing new connections to it, but that takes a few seconds to propagate.
+      #   0-10s  preStop sleep: the process keeps serving whatever still arrives meanwhile.
+      #   t=10s  SIGTERM to node (PID 1). /readyz turns 503 "shutting_down", the public listener
+      #          stops accepting, in-flight requests and open SSE streams drain.
+      #   <=50s  shutdownGraceMs (40 s, gateway.config.yaml) ends the drain; the process exits.
+      #   t=60s  terminationGracePeriodSeconds: SIGKILL if still running. The 10 s margin covers
+      #          flushing buffered spans and closing Redis after the drain.
+      # Streams longer than ~40 s at shutdown are cut; raise all three numbers together if needed.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: genai-gateway
+              app.kubernetes.io/component: server
+          # Spread each ReplicaSet on its own, so a rollout does not count old pods.
+          matchLabelKeys: [pod-template-hash]
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: genai-gateway
+              app.kubernetes.io/component: server
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: gateway
+          image: ghcr.io/hossamsanad/genai-gateway:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: GATEWAY_CONFIG
+              value: /etc/genai-gateway/gateway.config.yaml
+            - name: LOG_LEVEL
+              value: info
+            # V8 heap below the container memory limit (512Mi), leaving room for buffers and code.
+            - name: NODE_OPTIONS
+              value: --max-old-space-size=384
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: genai-gateway-secrets
+                  key: redis-url
+            # Provider keys: optional here so the mock-only base runs without them. A config that
+            # references a provider whose key variable is empty fails at startup, loudly.
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: genai-gateway-secrets
+                  key: openai-api-key
+                  optional: true
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: genai-gateway-secrets
+                  key: anthropic-api-key
+                  optional: true
+            - name: OTEL_SERVICE_NAME
+              value: genai-gateway
+            # Tracing is on when this is set; point it at your collector (overlays may remove it).
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector.observability.svc:4318
+          volumeMounts:
+            - name: config
+              mountPath: /etc/genai-gateway
+              readOnly: true
+          # Startup: the process is up (liveness endpoint) within 60 s. It does not wait for
+          # Redis, so a missing Redis does not cause restart loops; readiness covers that.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 2
+            failureThreshold: 30
+            timeoutSeconds: 2
+          # Readiness = /readyz: 503 until Redis has been reached once ("starting"), and from
+          # SIGTERM on ("shutting_down"). A later Redis outage does NOT flip it (all replicas share
+          # Redis; the onStoreError policy handles it), so it never empties the whole Service.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 5
+            failureThreshold: 2
+            timeoutSeconds: 2
+          # Liveness = /healthz: only "the process answers". Dependencies are never part of it,
+          # so a Redis or provider outage cannot trigger a restart storm.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 2
+          lifecycle:
+            preStop:
+              # Native sleep action (Kubernetes >= 1.30): the image has no shell or sleep binary.
+              sleep:
+                seconds: 10
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              # Node runs JavaScript on one thread; 1 CPU covers it plus GC and I/O threads.
+              cpu: '1'
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: config
+          configMap:
+            name: genai-gateway-config

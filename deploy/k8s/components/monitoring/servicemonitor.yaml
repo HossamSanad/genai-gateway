@@ -1,0 +1,26 @@
+# Prometheus Operator scrape config. Chosen over prometheus.io/* annotations because the
+# annotations are only a convention (they work only if someone wrote a matching scrape config),
+# while a ServiceMonitor is a typed, reviewable object the operator turns into scrape config and
+# that kube-prometheus-stack picks up out of the box.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: genai-gateway
+  labels:
+    app.kubernetes.io/name: genai-gateway
+    # kube-prometheus-stack selects ServiceMonitors by its release label by default; adjust to
+    # your Prometheus' serviceMonitorSelector.
+    release: kube-prometheus-stack
+spec:
+  # job="genai-gateway" (the value of this label on the Service): the alert rules and the
+  # dashboard select on it.
+  jobLabel: app.kubernetes.io/name
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: genai-gateway
+      app.kubernetes.io/component: admin
+  endpoints:
+    - port: admin
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 5s

@@ -1,0 +1,39 @@
+# CPU-based autoscaling. The gateway is I/O bound most of the time, but JSON (de)serialisation,
+# SSE framing, masking and filtering all cost CPU per token, so CPU tracks load well. A better
+# signal for long streams would be gateway_chat_active_streams per pod, which needs a custom
+# metrics adapter (prometheus-adapter or KEDA); left out to keep the base dependency-free.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: genai-gateway
+  labels:
+    app.kubernetes.io/name: genai-gateway
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: genai-gateway
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+    # Scale down slowly: every removed pod drains its streams for up to a minute, and flapping
+    # would cut more streams than it saves.
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120

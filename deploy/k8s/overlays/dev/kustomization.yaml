@@ -1,0 +1,56 @@
+# Development: mock providers (base config), an in-cluster Redis, small resource requests and no
+# tracing exporter. Works on a single-node cluster (kind, minikube, k3d):
+#
+#   kubectl create namespace genai-gateway-dev
+#   kubectl apply -k deploy/k8s/overlays/dev
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: genai-gateway-dev
+
+resources:
+  - ../../base
+  - redis.yaml
+
+images:
+  - name: ghcr.io/hossamsanad/genai-gateway
+    newTag: 0.1.0
+
+# Dev only: the in-cluster Redis has no password, so its URL is not a secret and can be generated.
+# Real deployments create the Secret out of band (see overlays/prod).
+secretGenerator:
+  - name: genai-gateway-secrets
+    literals:
+      - redis-url=redis://redis:6379
+
+patches:
+  - target:
+      kind: Deployment
+      name: genai-gateway
+    # JSON patches address env vars by index; the "test" ops make the build fail loudly if the
+    # base order ever changes instead of patching the wrong variable.
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/env/2/name
+        value: NODE_OPTIONS
+      - op: test
+        path: /spec/template/spec/containers/0/env/7/name
+        value: OTEL_EXPORTER_OTLP_ENDPOINT
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests: { cpu: 50m, memory: 128Mi }
+          limits: { cpu: 500m, memory: 384Mi }
+      - op: replace
+        path: /spec/template/spec/containers/0/env/2/value
+        value: --max-old-space-size=256
+      # No collector in a typical dev cluster: without the endpoint, tracing stays off.
+      - op: remove
+        path: /spec/template/spec/containers/0/env/7
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: genai-gateway
+    patch: |-
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3

@@ -1,0 +1,77 @@
+# Production: real providers, managed Redis, at least 3 replicas spread over nodes and zones,
+# Prometheus Operator monitoring.
+#
+# Prerequisites (see deploy/README.md):
+#   - namespace "genai-gateway"
+#   - Secret "genai-gateway-secrets" with redis-url, openai-api-key, anthropic-api-key
+#   - Prometheus Operator in namespace "monitoring", an OTLP collector in "observability"
+#
+#   kubectl apply -k deploy/k8s/overlays/prod
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: genai-gateway
+
+resources:
+  - ../../base
+
+components:
+  - ../../components/monitoring
+
+# Pin the release by digest in real deployments (the release workflow prints it), e.g.
+#   kustomize edit set image ghcr.io/hossamsanad/genai-gateway@sha256:<digest>
+images:
+  - name: ghcr.io/hossamsanad/genai-gateway
+    newTag: 0.1.0
+
+configMapGenerator:
+  - name: genai-gateway-config
+    behavior: replace
+    files:
+      - gateway.config.yaml
+
+patches:
+  - target:
+      kind: Deployment
+      name: genai-gateway
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 3
+      # Hard spread over nodes: losing one node never takes out two replicas.
+      - op: test
+        path: /spec/template/spec/topologySpreadConstraints/1/topologyKey
+        value: kubernetes.io/hostname
+      - op: replace
+        path: /spec/template/spec/topologySpreadConstraints/1/whenUnsatisfiable
+        value: DoNotSchedule
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: genai-gateway
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 3
+      - op: replace
+        path: /spec/maxReplicas
+        value: 20
+  # Managed Redis lives outside the cluster: replace the in-namespace pod selector with its
+  # address range (placeholder, set yours) and the TLS port.
+  - target:
+      kind: NetworkPolicy
+      name: genai-gateway
+    patch: |-
+      - op: test
+        path: /spec/egress/1/ports/0/port
+        value: 6379
+      - op: replace
+        path: /spec/egress/1
+        value:
+          to:
+            - ipBlock:
+                cidr: 10.20.0.0/24
+          ports:
+            - port: 6379
+              protocol: TCP
+            - port: 6380
+              protocol: TCP

@@ -1,0 +1,39 @@
+# Two Services so the admin port never sits behind the public one: an Ingress or LoadBalancer
+# pointed at "genai-gateway" can only ever reach the API port.
+apiVersion: v1
+kind: Service
+metadata:
+  name: genai-gateway
+  labels:
+    app.kubernetes.io/name: genai-gateway
+    app.kubernetes.io/component: server
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: genai-gateway
+    app.kubernetes.io/component: server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+---
+# Probes and /metrics (which names tenants). Scraped by Prometheus through the ServiceMonitor in
+# components/monitoring; the NetworkPolicy only admits the monitoring namespace on this port.
+apiVersion: v1
+kind: Service
+metadata:
+  name: genai-gateway-admin
+  labels:
+    app.kubernetes.io/name: genai-gateway
+    app.kubernetes.io/component: admin
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: genai-gateway
+    app.kubernetes.io/component: server
+  ports:
+    - name: admin
+      port: 9090
+      targetPort: admin
+      protocol: TCP

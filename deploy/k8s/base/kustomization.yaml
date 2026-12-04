@@ -1,0 +1,30 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# No namespace here: overlays set it.
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - pdb.yaml
+  - hpa.yaml
+  - networkpolicy.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: genai-gateway
+      app.kubernetes.io/managed-by: kustomize
+    includeSelectors: false
+
+# The name gets a content hash suffix and the Deployment reference is rewritten to it, so a
+# config change rolls the pods (with the usual maxUnavailable: 0 safety) instead of being
+# silently ignored until the next restart.
+configMapGenerator:
+  - name: genai-gateway-config
+    files:
+      - gateway.config.yaml
+
+# The Secret "genai-gateway-secrets" is NOT part of the manifests (see deploy/README.md):
+#   kubectl -n <namespace> create secret generic genai-gateway-secrets \
+#     --from-literal=redis-url='rediss://:<password>@<host>:6380' \
+#     --from-literal=openai-api-key='<key>' --from-literal=anthropic-api-key='<key>'

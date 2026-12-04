@@ -1,0 +1,9 @@
+# Opt-in for clusters running the Prometheus Operator (e.g. kube-prometheus-stack): scrape config
+# and the alerting / SLO rules. Without the operator's CRDs these objects cannot be applied, so the
+# component is kept out of the base.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - servicemonitor.yaml
+  - prometheusrule.yaml

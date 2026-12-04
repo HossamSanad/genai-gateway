@@ -1,0 +1,17 @@
+# Voluntary disruptions (node drains, cluster upgrades) evict at most one gateway pod at a time,
+# and each evicted pod still gets its full preStop + drain window.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: genai-gateway
+  labels:
+    app.kubernetes.io/name: genai-gateway
+spec:
+  maxUnavailable: 1
+  # Pods that are not Ready (e.g. stuck "starting" because Redis is unreachable) may be evicted
+  # even when the budget is exhausted, so they cannot block a node drain.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: genai-gateway
+      app.kubernetes.io/component: server
