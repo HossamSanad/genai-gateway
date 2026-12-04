@@ -73,18 +73,18 @@ Dependency rule: `routes → (auth, limits, pipeline, routing, observability) �
 
 ## Technology
 
-| Concern     | Choice                                                  |
-| ----------- | ------------------------------------------------------- |
-| Runtime     | Node.js 22, ESM, native `fetch`                         |
-| Language    | TypeScript, `strict` + `noUncheckedIndexedAccess`       |
-| HTTP        | Fastify 5                                               |
-| Validation  | zod                                                     |
-| Logging     | pino                                                    |
-| Metrics     | prom-client                                             |
-| Tracing     | OpenTelemetry API + OTLP/HTTP exporter (enabled by env) |
-| Limit store | in process, or Redis via ioredis                        |
-| Tests       | vitest, Fastify `inject`, local fake upstream servers   |
-| Lint/format | ESLint (typescript-eslint) + Prettier                   |
+| Concern     | Choice                                                     |
+| ----------- | ---------------------------------------------------------- |
+| Runtime     | Node.js 22, ESM, native `fetch`                            |
+| Language    | TypeScript, `strict` + `noUncheckedIndexedAccess`          |
+| HTTP        | Fastify 5                                                  |
+| Validation  | zod                                                        |
+| Logging     | pino                                                       |
+| Metrics     | prom-client                                                |
+| Tracing     | OpenTelemetry API + OTLP/HTTP exporter (enabled by env)    |
+| Limit store | in process, or Redis via ioredis                           |
+| Tests       | vitest, fast-check, Fastify `inject`, local fake upstreams |
+| Lint/format | ESLint (typescript-eslint) + Prettier                      |
 
 No provider SDKs: adapters call provider HTTP APIs directly with `fetch`. This keeps the
 dependency surface small and makes the translation layer explicit and testable.
@@ -217,9 +217,10 @@ Provider error bodies are never passed through to the client.
 request
   → request id, security headers, root span (new trace linked to an inbound traceparent, or
     continuing it when tracing.trustIncomingContext), x-trace-id
+  → while the replica drains after shutdown: refuse with 503 shutting_down
   → authenticate (API key → tenant), before the body is read
   → validate body
-  → authorize model alias for tenant
+  → authorise model alias for tenant
   → rate limit (token bucket)
   → quota reserve: atomically admit and add the estimate (prompt + max_tokens or default)
   → pipeline input stage:  templating → masking → input filter
@@ -284,12 +285,12 @@ interface CallContext {
 
 - `mock` — deterministic, no network. Echo-style output derived from the input, configurable
   latency, and failure injection (`failRate`, `failWith`) so resilience paths are testable and
-  demoable. Token usage is estimated with a simple deterministic tokenizer.
+  demoable. Token usage is estimated with a simple deterministic tokeniser.
 - `openai-compatible` — `POST {baseUrl}/chat/completions`, `Authorization: Bearer` only when a key
   is configured. Covers OpenAI, Ollama, vLLM, LM Studio and other compatible servers. Streams
   request `stream_options.include_usage`; a stream must end with `data: [DONE]`, and an `error`
   object inside the stream is a `server` failure. When the upstream omits `usage` (some Ollama and
-  vLLM builds) it is estimated with the mock's deterministic tokenizer, so quotas still apply.
+  vLLM builds) it is estimated with the mock's deterministic tokeniser, so quotas still apply.
   For streams the estimate is kept as a running count (`TokenCounter`), equal to the estimate of
   the concatenated text, so no adapter holds the streamed text.
 - `anthropic` — `POST {baseUrl}/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`.
@@ -523,7 +524,7 @@ request to the counter; when the request ends, the estimate is replaced by actua
   the limit nobody else is admitted. If every estimate is at least the request's actual usage, the
   day's total stays below `tokensPerDay` plus the size of the last admitted request, whatever the
   concurrency or number of replicas. Where an estimate is low (no `max_tokens` and a long
-  completion, or a provider tokenizer that counts more tokens than the gateway's estimate), the
+  completion, or a provider tokeniser that counts more tokens than the gateway's estimate), the
   bound grows by the sum of those underestimates over the requests in flight at the boundary.
   Best-effort overshoot, by comparison, is bounded only by the sum of all requests in flight.
 - Admission keeps the rule `used < limit`, so a large request is not refused while budget remains;
@@ -637,7 +638,7 @@ duplicate (under `npm start`, a terminal's Ctrl-C reaches the gateway twice). `i
   `chat_requests_total` is excluded because its label product is too large.
 - **Label cardinality** — every label value comes from a bounded set: `route` is the route template
   or `unmatched`, never the raw URL; `method` is a common method or `_OTHER`; `model` is a
-  configured alias and is set only once the alias is authorized (unknown or forbidden names are
+  configured alias and is set only once the alias is authorised (unknown or forbidden names are
   reported as `none`); `tenant` exists only for authenticated tenants; `provider`, `rule` and
   `entity` come from config or code; `outcome` is `success`, an error code or
   `client_disconnected` (`chat_requests_total`), or an `UpstreamError` kind or `circuit_open`

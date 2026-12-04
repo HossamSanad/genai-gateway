@@ -42,7 +42,7 @@ output filter block), a naive implementation charges nothing.
   request reserves 1024 completion tokens, so a tenant close to its limit is refused while
   budget may remain.
 - Cost: underestimates widen the bound. Without `max_tokens` and with long completions, or with
-  a provider tokenizer that counts more tokens than the gateway's estimate, the overshoot grows
+  a provider tokeniser that counts more tokens than the gateway's estimate, the overshoot grows
   by the sum of those underestimates over the requests in flight at the boundary.
 - Cost: a replica that dies between reservation and settlement leaves the estimate charged; the
   error is towards the tenant paying for what it plausibly used.

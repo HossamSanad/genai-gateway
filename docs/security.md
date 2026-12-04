@@ -87,7 +87,7 @@ Residual risk:
   quota for its duration ([0010](adr/0010-limits-store-failure-policy.md)). Set
   `quota: fail-closed` where the quota is a hard spending cap.
 - With `store: memory` and N replicas, tenants get N times their limits.
-- The gateway's token estimate is not the provider's tokenizer; when the provider reports no
+- The gateway's token estimate is not the provider's tokeniser; when the provider reports no
   usage, the charge is an estimate (`usageEstimated: true` in the access log).
 
 ### Prompt-borne data leakage

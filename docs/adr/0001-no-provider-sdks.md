@@ -40,7 +40,7 @@ tracing wraps it to add `traceparent` (`withTracePropagation`).
 - Cost: each adapter re-implements details an SDK gets for free (Anthropic's `max_tokens`
   requirement, system-message lifting, usage accounting from `message_start` and
   `message_delta`).
-- Usage the provider does not report is estimated by the gateway's own tokenizer; for streams
+- Usage the provider does not report is estimated by the gateway's own tokeniser; for streams
   the adapters count tokens as deltas pass (`TokenCounter`, `providers/tokens.ts`) instead of
   keeping the text, so per-stream memory does not depend on output length (an earlier version
   kept the text; measured before and after in
