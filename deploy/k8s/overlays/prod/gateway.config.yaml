@@ -1,0 +1,78 @@
+# Production gateway configuration (replaces the base ConfigMap). Before applying, set:
+#   - tenants: real tenants and the sha256 of their keys (`npm run generate-api-key`); the hash
+#     below is a placeholder that no key produces in practice
+#   - models: the upstream model ids you use (the ones below are examples)
+# Provider keys and the Redis URL come from the Secret "genai-gateway-secrets" (see
+# deploy/README.md), never from this file.
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  adminPort: 9090
+  # Shutdown timeline, tied to deployment.yaml (see the comment there and docs/runbook.md):
+  #   preStop sleep 5 s + shutdownDelayMs 5 s + shutdownGraceMs 40 s = 50 s,
+  #   inside terminationGracePeriodSeconds 60 s (10 s for closing Redis and flushing spans).
+  shutdownDelayMs: 5000
+  shutdownGraceMs: 40000
+
+providers:
+  - id: openai
+    type: openai-compatible
+    baseUrl: https://api.openai.com/v1
+    apiKeyEnv: OPENAI_API_KEY
+  - id: anthropic
+    type: anthropic
+    baseUrl: https://api.anthropic.com
+    apiKeyEnv: ANTHROPIC_API_KEY
+    defaultMaxTokens: 4096
+
+models:
+  # Each alias falls back to the other provider when its first target fails or its circuit opens.
+  - alias: default
+    targets:
+      - { provider: openai, model: gpt-4o-mini }
+      - { provider: anthropic, model: claude-sonnet-4-5 }
+  - alias: reasoning
+    targets:
+      - { provider: anthropic, model: claude-sonnet-4-5 }
+      - { provider: openai, model: gpt-4o }
+
+resilience:
+  timeoutMs: 60000
+  maxRetries: 2
+  backoffBaseMs: 200
+  backoffMaxMs: 5000
+  circuit: { failureThreshold: 5, cooldownMs: 30000 }
+
+contentFilter:
+  rules:
+    - id: no-secrets
+      pattern: 'BEGIN (RSA|EC|OPENSSH) PRIVATE KEY'
+      flags: i
+      action: block
+      applyTo: both
+    - id: aws-access-key
+      pattern: '\bAKIA[0-9A-Z]{16}\b'
+      action: block
+      applyTo: both
+
+tenants:
+  - id: example-team
+    name: Example team (replace)
+    apiKeyHashes: ['0000000000000000000000000000000000000000000000000000000000000000']
+    allowedModels: ['default', 'reasoning']
+    rateLimit: { requestsPerMinute: 120 }
+    quota: { tokensPerDay: 2000000 }
+
+limits:
+  store: redis
+  redis:
+    urlEnv: REDIS_URL
+    connectTimeoutMs: 2000
+    commandTimeoutMs: 100
+  onStoreError: { rateLimit: fail-open, quota: fail-open }
+
+tracing:
+  # Callers are applications, not part of the gateway's trust domain: start a new trace and link
+  # to theirs. Set true if every caller is an internal service whose traces should flow through.
+  trustIncomingContext: false

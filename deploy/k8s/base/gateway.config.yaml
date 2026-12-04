@@ -1,0 +1,59 @@
+# Gateway configuration for the Kubernetes base (used as-is by overlays/dev; overlays/prod replaces
+# it). Mock providers only, limits shared through Redis (REDIS_URL from the Secret).
+#
+# Demo key (development clusters only): gk_demo_local_development_only, tenant "demo".
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  # Probes and /metrics: the Deployment's probes and the ServiceMonitor use this port.
+  adminPort: 9090
+  # Shutdown timeline, tied to deployment.yaml (see the comment there and docs/runbook.md):
+  #   preStop sleep 5 s + shutdownDelayMs 5 s + shutdownGraceMs 40 s = 50 s,
+  #   inside terminationGracePeriodSeconds 60 s (10 s for closing Redis and flushing spans).
+  shutdownDelayMs: 5000
+  shutdownGraceMs: 40000
+
+providers:
+  - id: mock
+    type: mock
+    latencyMs: 50
+    chunkDelayMs: 30
+  - id: mock-down
+    type: mock
+    failRate: 1
+    failWith: network
+
+models:
+  - alias: default
+    targets:
+      - { provider: mock, model: mock-1 }
+  - alias: resilient
+    targets:
+      - { provider: mock-down, model: down-1 }
+      - { provider: mock, model: mock-1 }
+
+contentFilter:
+  rules:
+    - id: no-secrets
+      pattern: 'BEGIN (RSA|EC|OPENSSH) PRIVATE KEY'
+      flags: i
+      action: block
+      applyTo: both
+
+tenants:
+  - id: demo
+    name: Demo tenant
+    apiKeyHashes: ['9a16888478cf57e06ad10c98a90fdab86f3b0923c8c2ebd2cd8f7373c7c7ac4a']
+    allowedModels: ['default', 'resilient']
+    rateLimit: { requestsPerMinute: 600 }
+    quota: { tokensPerDay: 1000000 }
+
+limits:
+  store: redis
+  redis:
+    urlEnv: REDIS_URL
+  onStoreError: { rateLimit: fail-open, quota: fail-open }
+
+tracing:
+  trustIncomingContext: false

@@ -1,0 +1,105 @@
+# Gateway configuration for the local compose stack (deploy/compose/compose.yaml). Mock providers
+# only, so it runs without API keys; limits are shared by both replicas through Redis.
+#
+# Demo keys (local use only):
+#   gk_demo_local_development_only     tenant "demo"
+#   gk_limited_local_development_only  tenant "limited": 10 requests/minute, 5000 tokens/day
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  # Probes and /metrics on a separate port, reachable on the compose network only (nginx proxies
+  # 8080 alone).
+  adminPort: 9090
+  # Shutdown: 2 s still serving after SIGTERM (responses carry `connection: close`, so nginx's
+  # pooled connections move to the other replica), then up to 25 s of drain. 2 + 25 = 27 s fits
+  # in compose's stop_grace_period of 30 s.
+  shutdownDelayMs: 2000
+  shutdownGraceMs: 25000
+
+providers:
+  - id: mock
+    type: mock
+    latencyMs: 50
+    chunkDelayMs: 30
+  # Fails half of all calls: retries usually hide it (alias "resilient"), not always ("unreliable").
+  - id: mock-flaky
+    type: mock
+    latencyMs: 30
+    failRate: 0.5
+    failWith: server
+  # Always fails: its circuit opens and requests go straight to the fallback (alias "degraded").
+  - id: mock-down
+    type: mock
+    failRate: 1
+    failWith: network
+  # Real providers: uncomment, pass the key variable through in compose.yaml, and reference them
+  # from a model alias.
+  # - { id: openai, type: openai-compatible, baseUrl: https://api.openai.com/v1, apiKeyEnv: OPENAI_API_KEY }
+  # - { id: anthropic, type: anthropic, baseUrl: https://api.anthropic.com, apiKeyEnv: ANTHROPIC_API_KEY }
+
+models:
+  - alias: default
+    targets:
+      - { provider: mock, model: mock-1 }
+  - alias: resilient
+    targets:
+      - { provider: mock-flaky, model: flaky-1 }
+      - { provider: mock, model: mock-1 }
+  - alias: degraded
+    targets:
+      - { provider: mock-down, model: down-1 }
+      - { provider: mock, model: mock-1 }
+  - alias: unreliable
+    targets:
+      - { provider: mock-flaky, model: flaky-1 }
+
+resilience:
+  timeoutMs: 30000
+  maxRetries: 2
+  backoffBaseMs: 100
+  backoffMaxMs: 2000
+  circuit: { failureThreshold: 5, cooldownMs: 30000 }
+
+templates:
+  - id: summarize
+    messages:
+      - { role: system, content: 'You summarize text in three bullet points.' }
+      - { role: user, content: '{{text}}' }
+
+contentFilter:
+  rules:
+    - id: no-secrets
+      pattern: 'BEGIN (RSA|EC|OPENSSH) PRIVATE KEY'
+      flags: i
+      action: block
+      applyTo: both
+    - id: mentions-password
+      pattern: '\bpassw(or)?d\b'
+      flags: i
+      action: flag
+      applyTo: input
+
+tenants:
+  - id: demo
+    name: Demo tenant
+    apiKeyHashes: ['9a16888478cf57e06ad10c98a90fdab86f3b0923c8c2ebd2cd8f7373c7c7ac4a']
+    allowedModels: ['default', 'resilient', 'degraded', 'unreliable']
+    rateLimit: { requestsPerMinute: 6000 }
+    quota: { tokensPerDay: 50000000 }
+  - id: limited
+    name: Small tenant
+    apiKeyHashes: ['a3249e3485810e72bc1c207e0318e498de72411e880cf0e3ce290f3d78abc913']
+    allowedModels: ['default']
+    rateLimit: { requestsPerMinute: 10 }
+    quota: { tokensPerDay: 5000 }
+
+limits:
+  store: redis
+  redis:
+    urlEnv: REDIS_URL
+  onStoreError: { rateLimit: fail-open, quota: fail-open }
+
+tracing:
+  # Callers here are curl and the traffic script: start a new trace per request.
+  trustIncomingContext: false

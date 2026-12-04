@@ -5,7 +5,8 @@ coverage/
 .env
 .env.*
 !.env.example
-gateway.config.yaml
+# A local config at the root; the configs under deploy/ are part of the repository.
+/gateway.config.yaml
 .DS_Store
 *.log
 .claude/
