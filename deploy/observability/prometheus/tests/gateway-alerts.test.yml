@@ -125,11 +125,11 @@ tests:
   # Slow first tokens: all observations land in the 8 s bucket -> p95 > 4 s.
   - interval: 1m
     input_series:
-      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",le="4.0"}'
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",stage="client",le="4.0"}'
         values: '0x40'
-      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",le="8.0"}'
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",stage="client",le="8.0"}'
         values: '0+60x40'
-      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",le="+Inf"}'
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",stage="client",le="+Inf"}'
         values: '0+60x40'
     alert_rule_test:
       - eval_time: 10m

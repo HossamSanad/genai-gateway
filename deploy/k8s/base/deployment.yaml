@@ -31,16 +31,27 @@ spec:
       automountServiceAccountToken: false
       # No Docker-link style *_SERVICE_HOST variables in the environment.
       enableServiceLinks: false
-      # Shutdown timeline (all numbers tied together):
-      #   t=0    Pod deleted. It is removed from EndpointSlices; kube-proxy and ingress controllers
-      #          stop routing new connections to it, but that takes a few seconds to propagate.
-      #   0-10s  preStop sleep: the process keeps serving whatever still arrives meanwhile.
-      #   t=10s  SIGTERM to node (PID 1). /readyz turns 503 "shutting_down", the public listener
-      #          stops accepting, in-flight requests and open SSE streams drain.
-      #   <=50s  shutdownGraceMs (40 s, gateway.config.yaml) ends the drain; the process exits.
+      # Shutdown timeline. The numbers are tied together: preStop sleep (here) + shutdownDelayMs +
+      # shutdownGraceMs (gateway.config.yaml) must fit inside terminationGracePeriodSeconds.
+      #   t=0    Pod deleted. The endpoints controller marks it terminating in its EndpointSlices at
+      #          once, without waiting for a readiness probe; kube-proxy and ingress controllers stop
+      #          sending new connections when that change reaches them, a few seconds later.
+      #   0-5s   preStop sleep: the process is not signalled yet and serves whatever still arrives.
+      #   t=5s   SIGTERM to node (PID 1). /readyz turns 503 "shutting_down" for anything that polls
+      #          it (the kubelet's own readiness probe below needs up to periodSeconds x
+      #          failureThreshold = 10 s to notice, which no longer matters for routing at this
+      #          point). For shutdownDelayMs (5 s) the listener keeps accepting and serving, and every
+      #          response carries "connection: close": keep-alive connections, which endpoint
+      #          removal does not move (kube-proxy only routes new connections), are closed after
+      #          their next response and reopen on another pod.
+      #   t=10s  The listener closes, idle connections are closed, in-flight requests and open SSE
+      #          streams drain for up to shutdownGraceMs (40 s); the process exits as soon as the
+      #          last one ends.
+      #   <=50s  Drain over (or grace exceeded: exit 1).
       #   t=60s  terminationGracePeriodSeconds: SIGKILL if still running. The 10 s margin covers
-      #          flushing buffered spans and closing Redis after the drain.
-      # Streams longer than ~40 s at shutdown are cut; raise all three numbers together if needed.
+      #          closing Redis and flushing buffered spans after the drain.
+      # Streams still running 45 s after the pod is deleted are cut; raise the grace period, the
+      # termination grace period and the PDB/rollout expectations together if yours run longer.
       terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
@@ -145,7 +156,7 @@ spec:
             preStop:
               # Native sleep action (Kubernetes >= 1.30): the image has no shell or sleep binary.
               sleep:
-                seconds: 10
+                seconds: 5
           resources:
             requests:
               cpu: 250m

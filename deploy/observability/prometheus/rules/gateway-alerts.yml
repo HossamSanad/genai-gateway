@@ -56,10 +56,12 @@ groups:
   - name: genai-gateway.latency
     rules:
       - alert: GatewayHighTimeToFirstToken
-        # p95 time to first streamed token per model alias over 4 s for 15 minutes.
+        # p95 time to first streamed token per model alias over 4 s for 15 minutes, as the client
+        # sees it (stage="client": after the output pipeline's hold-back, not when the provider's
+        # first chunk arrived).
         expr: |
           histogram_quantile(0.95,
-            sum by (model, le) (rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway"}[5m]))
+            sum by (model, le) (rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",stage="client"}[5m]))
           ) > 4
         for: 15m
         labels:

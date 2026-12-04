@@ -22,8 +22,9 @@ deploy/scripts/smoke-test.sh genai-gateway   # what CI runs
 
 - Runs as UID 65532, needs no writable path, so `--read-only` / `readOnlyRootFilesystem` work.
 - The config is read from `/etc/genai-gateway/gateway.config.yaml` (`GATEWAY_CONFIG`).
-- `node` is PID 1 and handles SIGTERM itself: readiness turns `shutting_down`, in-flight requests
-  and streams drain for up to `server.shutdownGraceMs`, then the process exits 0.
+- `node` is PID 1 and handles SIGTERM itself: readiness turns `shutting_down` while the listener
+  keeps serving for `server.shutdownDelayMs`, then in-flight requests and streams drain for up to
+  `server.shutdownGraceMs`, and the process exits 0. A second signal exits at once.
 - `GIT_COMMIT` and `VERSION` build args end up in `gateway_build_info{revision,version}`.
 - The Docker `HEALTHCHECK` probes `/readyz` on `HEALTHCHECK_URL` (default
   `http://127.0.0.1:8080/readyz`; set it to the admin port when `server.adminPort` is used).
@@ -121,8 +122,10 @@ Design notes (details in comments in the manifests):
 - **Probes** on the admin port: startup and liveness on `/healthz` (process only, never
   dependencies, so a Redis outage cannot cause restarts), readiness on `/readyz` (503 until Redis
   has been reached once, and from SIGTERM on).
-- **Shutdown**: `preStop` sleep 10 s (endpoint removal propagates) + `shutdownGraceMs` 40 s (drain
-  of in-flight requests and SSE streams) + 10 s margin = `terminationGracePeriodSeconds: 60`.
+- **Shutdown**: `preStop` sleep 5 s (endpoint removal propagates) + `shutdownDelayMs` 5 s (unready
+  but still serving; responses close their keep-alive connections) + `shutdownGraceMs` 40 s (drain
+  of in-flight requests and SSE streams) + 10 s margin = `terminationGracePeriodSeconds: 60`. The
+  reasoning is in the Deployment's comments and the [runbook](../docs/runbook.md#shutdown-and-rollouts).
 - **Rollouts**: `maxUnavailable: 0`, `maxSurge: 1`; a config change rolls the pods (hashed
   ConfigMap name).
 - **Security**: non-root, read-only root filesystem, all capabilities dropped, seccomp

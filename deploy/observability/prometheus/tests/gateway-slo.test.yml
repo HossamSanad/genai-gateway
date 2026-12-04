@@ -11,9 +11,9 @@ tests:
         values: '0+600x90'
       - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="429"}'
         values: '0+100x90'
-      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",le="4.0"}'
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",stage="client",le="4.0"}'
         values: '0+600x90'
-      - series: 'gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai"}'
+      - series: 'gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",stage="client"}'
         values: '0+600x90'
     promql_expr_test:
       - expr: gateway:slo_availability_errors:ratio_rate5m
@@ -103,9 +103,14 @@ tests:
   # Bucket labels are written the way Prometheus 3 stores them (le="4.0").
   - interval: 1m
     input_series:
-      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",le="4.0"}'
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",stage="client",le="4.0"}'
         values: '0+75x90'
-      - series: 'gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai"}'
+      - series: 'gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",stage="client"}'
+        values: '0+100x90'
+      # The upstream stage of the same streams (all slow here) must not enter the SLI.
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",stage="upstream",le="4.0"}'
+        values: '0x90'
+      - series: 'gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",stage="upstream"}'
         values: '0+100x90'
     promql_expr_test:
       - expr: gateway:slo_ttft_slow:ratio_rate1h

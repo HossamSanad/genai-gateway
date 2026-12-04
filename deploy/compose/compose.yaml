@@ -46,7 +46,7 @@ x-gateway: &gateway
       condition: service_healthy
     otel-collector:
       condition: service_started
-  # SIGTERM, then up to 30 s to drain (shutdownGraceMs is 25 s) before SIGKILL.
+  # SIGTERM, then 30 s before SIGKILL: shutdownDelayMs (2 s) + shutdownGraceMs (25 s) fit inside.
   stop_grace_period: 30s
   restart: unless-stopped
 
