@@ -20,6 +20,9 @@ costs), and the alternatives that were rejected. They describe decisions already
 | [0012](0012-api-keys-as-sha256-digests.md)            | API keys stored as SHA-256 digests, looked up by digest                   |
 | [0013](0013-yaml-configuration-env-secrets.md)        | Validated YAML configuration with env-referenced secrets, no database     |
 | [0014](0014-admin-port-separation.md)                 | Optional admin port for probes and metrics                                |
+| [0015](0015-two-step-shutdown.md)                     | Two-step shutdown: unready but serving, then drain                        |
+| [0016](0016-trace-context-trust.md)                   | Incoming trace context is not trusted by default                          |
+| [0017](0017-client-side-ttft-and-zeroed-series.md)    | Time to first token measured at the client; known series start at zero    |
 
 Format: `NNNN-short-title.md`, status `Accepted` unless superseded. A change to a recorded
 decision gets a new record that supersedes the old one, rather than an edit of history.

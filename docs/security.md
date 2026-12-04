@@ -168,10 +168,11 @@ Residual risk:
 
 - No connection cap, per-IP limit or global concurrency limit; those are left to the proxy in
   front.
-- A client that reads slowly but steadily is never cut off by `socketIdleTimeoutMs`. Memory per
-  open stream grows with the length of the output, because the provider adapters keep the
-  streamed text until the stream ends (measured; see performance.md). Many long, slowly read
-  streams therefore cost memory proportional to their total output.
+- A client that reads slowly but steadily is never cut off by `socketIdleTimeoutMs`, so it keeps
+  a stream (and its upstream call) open as long as it likes. What one open stream holds is bounded
+  by socket buffers and the pipeline's windows, not by the length of the output (streamed text is
+  counted incrementally for usage estimation, never kept; measured in performance.md), but many
+  open streams still add up, and nothing caps their number.
 - Content-filter patterns are operator-supplied JavaScript regular expressions with no complexity
   check; a pattern with catastrophic backtracking is evaluated against inputs of up to the body
   limit.
@@ -196,9 +197,13 @@ environment or a heap dump on the host has them.
 
 What the code does:
 
-- An inbound `traceparent` is parsed by the W3C propagator; an invalid one starts a new trace
-  (`observability/otel.ts`). Every request is sampled regardless of the caller's flag, so a
-  client cannot keep its requests out of traces.
+- By default (`tracing.trustIncomingContext: false`) a client cannot choose the trace its
+  request joins: the root span starts a new trace and links to the caller's span, whose trace id
+  is recorded as `gateway.incoming_trace_id` (`observability/otel.ts`). With `true`, a valid
+  inbound `traceparent` is continued; an invalid one starts a new trace. Every request is sampled
+  regardless of the caller's flag, so a client cannot keep its requests out of traces.
+- Only `traceparent` is sent to providers, carrying the gateway's own attempt span. The caller's
+  `tracestate` is never forwarded, in either mode, and `baggage` is not read at all.
 - `x-request-id` is accepted only if it matches `[A-Za-z0-9._:-]{1,128}`, otherwise replaced
   (`routes/hooks.ts`).
 - Response headers carry only fixed values, config values or gateway-generated ids. Logs are
@@ -207,12 +212,11 @@ What the code does:
 
 Residual risk:
 
-- A client can choose the trace id its request joins (for example, attach its requests to
-  another trace id it knows). Trace ids are not authorisation, but dashboards that trust them
-  should know this.
-- When tracing is enabled, the inbound `tracestate` is carried into the trace context the
-  gateway propagates upstream (standard W3C behaviour). It is format-validated by the propagator
-  but client-controlled.
+- With `trustIncomingContext: true`, a client can choose the trace id its request joins (for
+  example, attach its requests to another trace id it knows). Turn it on only when every caller
+  is trusted. Trace ids are not authorisation either way.
+- The link and `gateway.incoming_trace_id` are client-supplied (format-validated as 32 hex
+  characters by the propagator); they help correlation and prove nothing.
 
 ### Supply chain
 
@@ -244,5 +248,5 @@ Each verified against the code at the time of writing.
 | No connection, per-IP or concurrency limits                                                    | `app.ts`                                          |
 | Circuit-breaker state and the memory limit store are per replica                               | `routing/circuit-breaker.ts`, `limits/`           |
 | Rate limiting and quota are suspended during a Redis outage with the default fail-open policy  | `limits/guarded.ts`                               |
-| Per-stream memory grows with output length (streamed text kept for usage estimation)           | `providers/openai-compatible.ts`, `anthropic.ts`  |
+| No cap on concurrent streams; a slow but steady reader may hold one open indefinitely          | `app.ts`, `routes/chat-completions.ts`            |
 | Provider error messages (up to 200 characters, redacted) are logged and may quote request text | `providers/http.ts`                               |

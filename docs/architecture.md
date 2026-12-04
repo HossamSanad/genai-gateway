@@ -31,28 +31,40 @@ Non-goals (documented, not built)
 ```
 genai-gateway/
 ├── package.json                 npm workspaces root (Node >= 22.13, TypeScript strict, ESM)
-├── tsconfig.base.json
-├── eslint.config.js
-├── gateway.config.example.yaml  runnable example config (mock provider only, no keys needed)
+├── tsconfig.base.json, eslint.config.js, .prettierrc.json
+├── gateway.config.example.yaml  runnable example config (mock providers only, no keys needed)
+├── Dockerfile                   multi-stage build, distroless Node.js 22 runtime, non-root
 ├── scripts/                     generate-api-key.mjs: prints a new key and its sha256 hash
 ├── packages/
-│   └── gateway/                 @genai-gateway/server — the service
-│       ├── src/
-│       │   ├── index.ts         process entry: load config, start server(s), graceful shutdown
-│       │   ├── app.ts           buildApp(deps) / buildAdminApp(deps) — no side effects, used by tests
-│       │   ├── container.ts     buildDeps(config): wires concrete implementations, readiness
-│       │   ├── errors.ts        GatewayError + error codes + HTTP mapping, UpstreamError
-│       │   ├── config/          zod schema, YAML loader, env interpolation
-│       │   ├── domain/          provider-neutral request/response/chunk/usage types, clock
-│       │   ├── providers/       Provider interface, mock, openai-compatible, anthropic, SSE, registry
-│       │   ├── routing/         model alias resolution, retry, circuit breaker, fallback
-│       │   ├── pipeline/        PipelineModule interface, templating, masking, content filter
-│       │   ├── auth/            API-key authentication, tenant resolution
-│       │   ├── limits/          rate limiter and token quota: in-memory, Redis, failure policy
-│       │   ├── observability/   logger, metrics, tracing (no-op and OpenTelemetry)
-│       │   └── routes/          chat-completions, models, probes, metrics, lifecycle hooks
-│       └── test/                unit + integration tests (vitest)
-└── docs/
+│   ├── gateway/                 @genai-gateway/server: the service
+│   │   ├── src/
+│   │   │   ├── index.ts         process entry: load config, start listener(s), wire signals
+│   │   │   ├── app.ts           buildApp(deps) / buildAdminApp(deps): no side effects, used by tests
+│   │   │   ├── container.ts     buildDeps(config): wires implementations, readiness, known series
+│   │   │   ├── shutdown.ts      ServerLifecycle and the two-step GracefulShutdown
+│   │   │   ├── errors.ts        GatewayError + error codes + HTTP mapping, UpstreamError
+│   │   │   ├── config/          zod schema, YAML loader, env interpolation
+│   │   │   ├── domain/          provider-neutral request/response/chunk/usage types, clock
+│   │   │   ├── providers/       Provider interface, mock, openai-compatible, anthropic, SSE,
+│   │   │   │                    token estimate, registry
+│   │   │   ├── routing/         model alias resolution, retry, circuit breaker, fallback
+│   │   │   ├── pipeline/        PipelineModule interface, templating, masking, content filter
+│   │   │   ├── auth/            API-key authentication, tenant resolution
+│   │   │   ├── limits/          rate limiter and token quota: in-memory, Redis, failure policy
+│   │   │   ├── observability/   logger, metrics, tracing (no-op and OpenTelemetry)
+│   │   │   └── routes/          chat-completions, models, probes, metrics, lifecycle hooks
+│   │   └── test/                unit + integration tests (vitest)
+│   └── sdk/                     @genai-gateway/sdk: typed, zero-dependency TypeScript client
+│       ├── src/                 client, retries, SSE stream reader, error types
+│       └── test/                unit, type and contract tests (the latter against the real gateway)
+├── examples/                    quickstart and resilience scripts (SDK), a SAP CAP service,
+│                                smoke.mjs runs the first two against a built gateway
+├── bench/                       benchmark harness (separate npm package): scenarios, fake
+│                                upstream, reproductions of fixed defects, recorded results
+├── deploy/                      compose stack, Kubernetes manifests, Prometheus rules and tests,
+│                                Grafana dashboard, container scripts (see deploy/README.md)
+├── .github/                     CI, CodeQL, release and supply-chain workflows, Dependabot
+└── docs/                        this file, ADRs, runbook, security, performance
 ```
 
 Dependency rule: `routes → (auth, limits, pipeline, routing, observability) → providers → domain`.
@@ -145,10 +157,10 @@ Lists the model aliases the calling tenant may use (OpenAI list shape).
 - `GET /readyz` — readiness. Body `{"status": "ready" | "starting" | "shutting_down", "checks": {...}}`,
   `200` only when `ready`. `starting` (`503`) while a readiness check has not passed yet (with
   `limits.store: redis`: until Redis has been reached once, see "Readiness policy");
-  `shutting_down` (`503`) from the moment SIGTERM/SIGINT is received. The main listener stops
-  accepting connections at that same moment, so the `shutting_down` body is observable only with
-  `server.adminPort`; without it, a probe on a new connection is refused. `checks` reports each
-  dependency's live state, e.g. `{"limitsStore":"up"}`; it is empty with the in-memory store.
+  `shutting_down` (`503`) from the moment SIGTERM/SIGINT is received (see [Shutdown](#shutdown));
+  on the main port it is observable until the listener closes after `shutdownDelayMs`, on the
+  admin port until the drain has finished. `checks` reports each dependency's live state, e.g.
+  `{"limitsStore":"up"}`; it is empty with the in-memory store.
 - `GET /metrics` — Prometheus exposition.
 
 By default these are served on the main port. With `server.adminPort` (and optionally
@@ -187,16 +199,15 @@ Every error uses one envelope and a stable machine-readable `code`:
 | 503  | `upstream_unavailable` | `upstream_error`        | All targets unavailable (circuit open / network)                         |
 | 504  | `upstream_timeout`     | `upstream_error`        | All targets timed out                                                    |
 | 503  | `limits_unavailable`   | `api_error`             | Limit store unreachable and its policy is `fail-closed`; `retry-after`   |
+| 503  | `shutting_down`        | `api_error`             | Request arrived on an open connection while the replica drains; not run  |
 | 500  | `internal_error`       | `api_error`             | Anything else; message is generic, details logged                        |
 
 Authentication runs before the body is read, so an unauthenticated request gets `401` even if its
 body is invalid. Upstream errors also carry `x-gateway-attempts`. `limits_unavailable` carries
 `retry-after: 1`. Two responses come from Node's HTTP server before the gateway sees the request
 and therefore have no envelope: `431` (request line and headers over `maxHeaderBytes`) and `408`
-(request not received within `headersTimeoutMs` / `requestTimeoutMs`). A third comes from Fastify
-during graceful shutdown: a request arriving on an already-open connection after SIGTERM gets
-`503` with `{"error":"Service Unavailable","message":"Service Unavailable","statusCode":503}` and
-`connection: close`, without the envelope and without `x-request-id`.
+(request not received within `headersTimeoutMs` / `requestTimeoutMs`). `shutting_down` carries
+`connection: close`.
 
 Provider error bodies are never passed through to the client.
 
@@ -204,7 +215,8 @@ Provider error bodies are never passed through to the client.
 
 ```
 request
-  → request id, security headers, root span (continues an inbound traceparent), x-trace-id
+  → request id, security headers, root span (new trace linked to an inbound traceparent, or
+    continuing it when tracing.trustIncomingContext), x-trace-id
   → authenticate (API key → tenant), before the body is read
   → validate body
   → authorize model alias for tenant
@@ -278,6 +290,8 @@ interface CallContext {
   request `stream_options.include_usage`; a stream must end with `data: [DONE]`, and an `error`
   object inside the stream is a `server` failure. When the upstream omits `usage` (some Ollama and
   vLLM builds) it is estimated with the mock's deterministic tokenizer, so quotas still apply.
+  For streams the estimate is kept as a running count (`TokenCounter`), equal to the estimate of
+  the concatenated text, so no adapter holds the streamed text.
 - `anthropic` — `POST {baseUrl}/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`.
   Lifts system messages into the top-level `system` field and merges consecutive same-role turns;
   `max_tokens` is mandatory upstream, so the client's value is sent or else the provider's
@@ -565,6 +579,28 @@ the whole fleet out of the load balancer at once and turn a degraded limiter int
 
 On graceful shutdown the Redis connection is closed after the HTTP server has drained.
 
+## Shutdown
+
+`GracefulShutdown` and `ServerLifecycle` (`src/shutdown.ts`), started by `index.ts` on SIGTERM or
+SIGINT ([ADR 0015](adr/0015-two-step-shutdown.md)):
+
+1. **Unready, still serving** (`server.shutdownDelayMs`, default 1000). `/readyz` answers
+   `503 shutting_down` at once; the listener keeps accepting and serving normally, and every
+   response carries `connection: close`, so keep-alive clients reconnect, through a load
+   balancer that no longer routes here. The delay is the time the load balancer needs to stop
+   sending; with Kubernetes it comes after the `preStop` sleep (the runbook has the arithmetic).
+2. **Drain** (`server.shutdownGraceMs`, default 10000). The main listener closes and idle
+   connections are closed. In-flight requests and streams complete; a connection whose response
+   had already started before the signal is closed as soon as that response ends instead of
+   idling until `keepAliveTimeoutMs`. A request arriving on an open connection meanwhile is
+   refused with `503 shutting_down`. Then the admin listener closes (probes report
+   `shutting_down` until then), the Redis connection closes and buffered spans are flushed; the
+   process exits 0. If the drain and the closing do not finish within the grace period, it logs
+   the number of requests still in flight and exits 1; streams still open are cut.
+
+A second signal exits 1 immediately. `inFlight` in the shutdown log lines counts API requests
+(probes and scrapes excluded), the same set as `http_requests_in_flight`.
+
 ## Observability (`src/observability`)
 
 - **Logs** — pino JSON, one access-log line per request with `requestId`, `traceId` (when tracing
@@ -575,9 +611,11 @@ On graceful shutdown the Redis connection is closed after the HTTP server has dr
 - **Metrics** (prefix `gateway_`):
   - `http_requests_total{route,method,status}`
   - `http_request_duration_seconds{route}` histogram
-  - `http_requests_in_flight` gauge
+  - `http_requests_in_flight` gauge (API requests; probes and `/metrics` are not counted)
   - `chat_requests_total{tenant,model,provider,outcome}`
-  - `chat_time_to_first_token_seconds{model,provider}` histogram
+  - `chat_time_to_first_token_seconds{model,provider,stage}` histogram: `stage="client"` when the
+    first content leaves for the client, after the output pipeline (the content filter's
+    hold-back included); `stage="upstream"` when the provider's first chunk arrives
   - `chat_active_streams` gauge
   - `tokens_total{tenant,model,provider,type}`
   - `upstream_attempts_total{provider,outcome}`
@@ -590,13 +628,19 @@ On graceful shutdown the Redis connection is closed after the HTTP server has dr
   - `build_info{version,revision,nodejs_version}`, constant 1 (`revision` from `GIT_COMMIT` when it
     is a commit hash, else `unknown`)
   - Node.js process metrics (`process_*`, `nodejs_*`, with the prefix)
+- **Known series start at 0.** At startup every counter series whose labels come from config or
+  code is created with value 0 (`knownSeries` in `container.ts`): HTTP requests per API route and
+  status, upstream attempts per provider and outcome, `circuit_state` per target, rate-limit
+  refusals per tenant and reason, content-filter rules per stage, PII entities, and limit-store
+  operations with Redis. `rate()` and `increase()` then see the first event.
+  `chat_requests_total` is excluded because its label product is too large.
 - **Label cardinality** — every label value comes from a bounded set: `route` is the route template
   or `unmatched`, never the raw URL; `method` is a common method or `_OTHER`; `model` is a
   configured alias and is set only once the alias is authorized (unknown or forbidden names are
   reported as `none`); `tenant` exists only for authenticated tenants; `provider`, `rule` and
   `entity` come from config or code; `outcome` is `success`, an error code or
   `client_disconnected` (`chat_requests_total`), or an `UpstreamError` kind or `circuit_open`
-  (`upstream_attempts_total`).
+  (`upstream_attempts_total`); `stage` is `client` or `upstream`.
 - **Traces** — OpenTelemetry, enabled when `OTEL_EXPORTER_OTLP_ENDPOINT` (or
   `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set: OTLP/HTTP exporter behind a batch span processor,
   flushed on graceful shutdown; resource attributes `service.name` (`OTEL_SERVICE_NAME`, default
@@ -618,11 +662,16 @@ On graceful shutdown the Redis connection is closed after the HTTP server has dr
     only 5xx outcomes fail the span (including a stream that failed after it started); 4xx
     outcomes record `error.type` only, as in the OpenTelemetry HTTP server conventions.
   - No prompt or completion content is attached to any span.
-  - W3C trace context: an incoming `traceparent` is continued (an invalid one starts a new trace).
-    Every request is sampled regardless of the caller's `sampled` flag, so a client cannot keep its
-    requests out of traces. Upstream calls carry `traceparent` with the upstream-attempt span as
-    parent: the provider registry receives a `fetch` wrapped by `withTracePropagation`, which
-    injects the active span's context, so adapters only have to use the injected `fetch`.
+  - W3C trace context ([ADR 0016](adr/0016-trace-context-trust.md)): with
+    `tracing.trustIncomingContext: false` (default) the root span starts a new trace and, when
+    the request carries a valid `traceparent`, links to that span and records its trace id as
+    `gateway.incoming_trace_id`; with `true` a valid `traceparent` is continued (an invalid one
+    starts a new trace). Every request is sampled regardless of the caller's `sampled` flag, so a
+    client cannot keep its requests out of traces. Upstream calls carry only `traceparent`, with
+    the upstream-attempt span as parent; the caller's `tracestate` is never forwarded and
+    `baggage` is not read. The provider registry receives a `fetch` wrapped by
+    `withTracePropagation`, which injects the active span's context, so adapters only have to use
+    the injected `fetch`.
   - Responses carry `x-trace-id` when tracing is on, equal to `traceId` in the access log.
 - `Metrics` and `Tracer` are passed in through `deps`, so tests assert on them directly.
 
@@ -647,7 +696,8 @@ server:
   requestTimeoutMs: 30000 # time to receive the whole request, body included
   keepAliveTimeoutMs: 5000
   socketIdleTimeoutMs: 120000 # no bytes either way for this long: socket destroyed
-  shutdownGraceMs: 10000
+  shutdownDelayMs: 1000 # after SIGTERM: unready but still serving (see Shutdown)
+  shutdownGraceMs: 10000 # then: the drain may take this long
 providers:
   # mock options: latencyMs, chunkDelayMs, failRate (0..1), failWith (an UpstreamError kind),
   # streamFailAfterChunks
@@ -708,13 +758,17 @@ limits:
   #   commandTimeoutMs: 100
   onStoreError: { rateLimit: fail-open, quota: fail-open }
   quotaReserveCompletionTokens: 1024
+tracing:
+  trustIncomingContext: false # true: continue an incoming traceparent (trusted callers only)
 ```
 
 Validation also enforces `headersTimeoutMs <= requestTimeoutMs` (Node requires it),
 `socketIdleTimeoutMs > resilience.timeoutMs` (an idle timeout shorter than an upstream attempt
 would cut off healthy non-streamed requests), `adminPort != port`, and a `limits.redis` section
-when `store: redis`. The Redis URL variable is checked at startup like provider keys. Tracing is
-configured by the standard `OTEL_*` environment variables, not by the file.
+when `store: redis`. The Redis URL variable is checked at startup like provider keys. Trace
+export is configured by the standard `OTEL_*` environment variables; the file only decides
+whether incoming trace context is trusted. The file is read once at startup; changing it means a
+restart (in Kubernetes the hashed ConfigMap name rolls the pods).
 
 ## Security
 
@@ -740,7 +794,8 @@ configured by the standard `OTEL_*` environment variables, not by the file.
 - No prompt or completion content in logs, metrics or traces. Metric label values are bounded (see
   Observability), so request input cannot create time series; `GIT_COMMIT` becomes a label only if
   it looks like a commit hash.
-- Callers cannot opt out of tracing through `traceparent`: every request is sampled.
+- Callers cannot opt out of tracing through `traceparent`: every request is sampled. By default
+  they cannot choose the trace id either, and their `tracestate` never reaches a provider.
 - Content-filter patterns are operator-supplied; they are compiled at startup and input length is
   capped by the body limit. Regexes in the masking module are linear-time by construction.
 
@@ -751,7 +806,13 @@ configured by the standard `OTEL_*` environment variables, not by the file.
   including malformed SSE, mid-stream disconnects and error statuses; a fault-injection suite runs
   real adapters against misbehaving upstreams through the router and the app.
 - Integration tests through `buildApp` + `inject` covering the full lifecycle and every error code,
-  and through a real listening server where client disconnects matter.
+  and through a real listening server where connections matter: client disconnects, and the
+  shutdown sequence (requests during the delay, a request arriving mid-drain on an open
+  connection, keep-alive connections, the grace timeout, a second signal).
+- Property tests (fast-check) where an invariant must hold for every input: SSE parsing under
+  arbitrary chunking, masking round trips and streamed unmasking, content-filter windows, backoff
+  bounds, circuit-breaker state, and the incremental token count equalling the estimate of the
+  concatenated text however it is split.
 - Limit-store tests run against a real Redis: `REDIS_URL` if set, otherwise a `redis-server` from
   `PATH` spawned for the run (and killed after it); without either they are skipped and the suite
   name says why. These tests use real time where Redis does (`TIME`, key expiry).

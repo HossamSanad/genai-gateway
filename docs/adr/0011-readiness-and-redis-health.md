@@ -1,6 +1,7 @@
 # 0011. Readiness gates on "Redis reached once", not on live Redis health
 
-Status: Accepted
+Status: Accepted. The shutdown consequence below is superseded by
+[0015](0015-two-step-shutdown.md).
 
 ## Context
 

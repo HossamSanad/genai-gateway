@@ -13,10 +13,14 @@ Conventions:
 - Logs are one JSON object per line on stdout. Every line has `level`, `time`, `service`
   (`genai-gateway`) and `msg`; request-scoped lines also have `requestId`.
 - The examples use `jq` on a log file or stream, for example `kubectl logs <pod> | jq ...`.
-- Labelled counters (for example `gateway_chat_requests_total{outcome="upstream_timeout"}`)
-  appear on `/metrics` only at their first increment, and `rate()`/`increase()` do not count
-  that first increment. An error that has happened once since the process started shows a rate
-  of 0; look at the raw counter value when investigating rare errors.
+- Counters whose label values are known from config start at 0 when the process starts, so
+  `rate()` and `increase()` see their first increment: HTTP requests per API route and status,
+  upstream attempts per provider and outcome, rate-limit refusals per tenant, content-filter
+  rules, PII entities and (with Redis) limit-store operations; `gateway_circuit_state` starts at
+  0 for every target. `gateway_chat_requests_total` is the exception: its label combinations
+  (tenant, model, provider, outcome) appear at their first increment, so an outcome that has
+  happened once since the process started shows a rate of 0 there; look at the raw counter
+  value when investigating rare errors.
 
 Contents:
 
@@ -62,8 +66,9 @@ carries `x-trace-id`, errors such as `401` and `404` included.
    `x-gateway-upstream-model`, `x-gateway-attempts` (more than 1 means retries or fallback).
 
 A response without `x-request-id` did not come from the gateway's request pipeline: it is
-Node's `431` (headers too large) or `408` (request too slow), Fastify's drain `503` during
-shutdown, or something in front of the gateway (proxy, load balancer).
+Node's `431` (headers too large) or `408` (request too slow), or something in front of the
+gateway (proxy, load balancer). A request refused during a shutdown drain does carry it (`503
+shutting_down`).
 
 ## Alerts
 
@@ -130,8 +135,11 @@ outage.
 **Confirm.**
 
 ```promql
-# Streams: p95 time to first token per alias
-histogram_quantile(0.95, sum by (le, model) (rate(gateway_chat_time_to_first_token_seconds_bucket[5m])))
+# Streams: p95 time to first token per alias, as clients see it
+histogram_quantile(0.95, sum by (le, model) (rate(gateway_chat_time_to_first_token_seconds_bucket{stage="client"}[5m])))
+
+# The same at the provider: the gap between the two is the gateway's output pipeline
+histogram_quantile(0.95, sum by (le, model) (rate(gateway_chat_time_to_first_token_seconds_bucket{stage="upstream"}[5m])))
 
 # Chat route duration p95 (includes whole stream durations: use for non-streamed traffic)
 histogram_quantile(0.95, sum by (le) (rate(gateway_http_request_duration_seconds_bucket{route="/v1/chat/completions"}[5m])))
@@ -156,10 +164,12 @@ jq -c 'select(.msg == "request completed" and .durationMs > 5000)
 
 Two measurement caveats:
 
-- `gateway_chat_time_to_first_token_seconds` is observed when the first chunk arrives from the
-  upstream, before the output content filter. With the content filter on, the client sees text
-  later: the filter holds back 32 characters, which measured as about +160 ms at 4 characters
-  per chunk and 20 ms per chunk ([performance.md](performance.md#streaming)).
+- `gateway_chat_time_to_first_token_seconds` has two stages. `stage="client"` is observed when
+  the first content leaves for the client, after the output content filter, which holds back
+  32 characters (about +160 ms at 4 characters per chunk and 20 ms per chunk,
+  [performance.md](performance.md#streaming)); the alert and the SLO use it. `stage="upstream"`
+  is observed when the provider's first chunk arrives. A large gap between them with normal
+  provider latency points at the content filter's hold-back, not the provider.
 - `gateway_http_request_duration_seconds` for the chat route includes streams from start to
   end, so its percentiles move with completion length.
 
@@ -207,8 +217,8 @@ sum by (provider) (rate(gateway_upstream_attempts_total{outcome="circuit_open"}[
 sum by (provider, outcome) (rate(gateway_upstream_attempts_total{outcome!~"success|circuit_open"}[5m]))
 ```
 
-`gateway_circuit_state` is 0 closed, 1 half-open, 2 open. A target's series appears only after
-its first use. The open-to-half-open transition happens on the next request after `cooldownMs`,
+`gateway_circuit_state` is 0 closed, 1 half-open, 2 open, with a series for every configured
+target from startup. The open-to-half-open transition happens on the next request after `cooldownMs`,
 so without traffic the gauge stays at 2.
 
 Logs: in `upstreamFailures[]`, the skipped target appears with `kind: "circuit_open"`; earlier
@@ -384,18 +394,20 @@ changes(gateway_process_start_time_seconds[15m])
 Then probe a replica directly: `GET /healthz` (liveness, `200 {"status":"ok"}` while the process
 runs) and `GET /readyz` (`200` only when `ready`). Startup and shutdown log lines:
 
-| Log line                                                         | Meaning                                                         |
-| ---------------------------------------------------------------- | --------------------------------------------------------------- |
-| `Invalid configuration (...)` on stderr, exit code 1             | Config file or an environment variable it references is invalid |
-| `Fatal: ...` on stderr, exit code 1                              | Startup failed for another reason (for example port in use)     |
-| `limit store unreachable at startup; retrying in the background` | Redis not reachable; `/readyz` stays `503 starting` until it is |
-| `shutting down: draining in-flight requests` (`signal`)          | SIGTERM/SIGINT received                                         |
-| `grace period elapsed; exiting with requests in flight`          | Drain exceeded `shutdownGraceMs`; exit code 1 (see below)       |
-| `shutdown complete`                                              | Clean exit, code 0                                              |
+| Log line                                                                                            | Meaning                                                                   |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `Invalid configuration (...)` on stderr, exit code 1                                                | Config file or an environment variable it references is invalid           |
+| `Fatal: ...` on stderr, exit code 1                                                                 | Startup failed for another reason (for example port in use)               |
+| `limit store unreachable at startup; retrying in the background`                                    | Redis not reachable; `/readyz` stays `503 starting` until it is           |
+| `shutting down: readiness is 503, still serving until the delay ends` (`signal`, `shutdownDelayMs`) | SIGTERM/SIGINT received; the listener keeps serving for `shutdownDelayMs` |
+| `listener closed; draining in-flight requests` (`inFlight`)                                         | The delay is over; new connections are refused                            |
+| `grace period elapsed; exiting with requests in flight` (`inFlight`)                                | Drain exceeded `shutdownGraceMs` with requests still running; exit code 1 |
+| `second stop signal; exiting without completing the drain`                                          | A second SIGTERM/SIGINT; exit code 1                                      |
+| `shutdown complete`                                                                                 | Clean exit, code 0                                                        |
 
 **Likely causes.** Crash loop on invalid config or a missing secret variable (the message lists
 every problem); readiness stuck at `starting` because Redis was never reachable; the process
-killed for memory (memory per open stream grows with output length,
+killed for memory (too many open streams for the memory limit,
 [performance.md](performance.md#backpressure)); node or network problems.
 
 **Mitigation.** Roll back the config or secret change; fix Redis reachability for `starting`;
@@ -425,7 +437,8 @@ Find the access log line first ([Finding one request](#finding-one-request)); `e
 | `upstream_error`       | 502  | All targets failed and not all were unavailable or timed out, or a `client` failure           | `upstream request failed` (or `stream terminated with an error`) with `upstreamFailures[]`; `x-gateway-attempts`                                                                                                    | Operator/provider |
 | `upstream_unavailable` | 503  | Every target was unreachable (`network`) or skipped (`circuit_open`)                          | `upstreamFailures[].kind`; [circuit-open](#circuit-open)                                                                                                                                                            | Operator/provider |
 | `upstream_timeout`     | 504  | Every target timed out (no first byte within `timeoutMs`, or idle between chunks)             | `upstreamFailures[].kind == "timeout"`; trace attempt spans                                                                                                                                                         | Provider          |
-| `limits_unavailable`   | 503  | Redis failed and the policy is `fail-closed`; `retry-after: 1`                                | [limits-store-errors](#limits-store-errors)                                                                                                                                                                         | Operator          |
+| `limits_unavailable`   | 503  | Redis failed and the policy is `fail-closed`; `retry-after: 1`                                | `request refused` (warn) with `code`; [limits-store-errors](#limits-store-errors)                                                                                                                                   | Operator          |
+| `shutting_down`        | 503  | The replica was draining: the request arrived on an open connection after the listener closed | `request refused` (warn) with `code`; shutdown log lines ([gateway-down](#gateway-down)). Never processed, safe to retry                                                                                            | Nobody (retry)    |
 | `internal_error`       | 500  | Unexpected error; message is generic                                                          | `request failed` (level `error`) with `err` and stack, same `requestId`                                                                                                                                             | Gateway developer |
 
 Two outcomes without an error code:
@@ -441,23 +454,48 @@ Two outcomes without an error code:
 
 ## Deploys, restarts and shutdown
 
-Measured behaviour of a graceful shutdown ([performance.md](performance.md#zero-drop-shutdown)):
+### Shutdown and rollouts
 
-- On SIGTERM, `/readyz` turns `503 shutting_down` and the main listener stops accepting new
-  connections in the same instant. Streams and requests already being processed complete
-  normally (300 of 300 in-flight streams ended with `[DONE]` in the benchmark).
-- Requests that arrive in the few milliseconds around that instant can be reset, and requests on
-  an already-open keep-alive connection get Fastify's own `503` without the gateway's envelope.
-  Make sure the load balancer stops sending traffic before SIGTERM, for example with a `preStop`
-  delay longer than the endpoint propagation time.
-- The drain takes the longest in-flight request plus up to `keepAliveTimeoutMs` (default 5 s),
-  because idle keep-alive connections that open requests leave behind are held until that
-  timeout. If that exceeds `shutdownGraceMs` (default 10 s), the process logs
-  `grace period elapsed; exiting with requests in flight` and exits with code 1 even when every
-  request has finished. Set `shutdownGraceMs` to at least the longest expected stream plus
-  `keepAliveTimeoutMs`, and the platform's termination grace period above that.
-- A stream still running when the grace period elapses is cut without an SSE error event; the
-  client sees a connection reset.
+On SIGTERM or SIGINT the gateway shuts down in two steps
+([architecture](architecture.md#shutdown)):
+
+1. **Unready, still serving** for `server.shutdownDelayMs` (default 1 s). `/readyz` answers
+   `503 shutting_down` at once, while the listener keeps accepting and serving every request
+   normally. Each response carries `connection: close`, so keep-alive clients (and proxies with
+   pooled connections) reconnect, through a load balancer that no longer routes here.
+2. **Drain** for up to `server.shutdownGraceMs` (default 10 s). The listener closes and idle
+   connections are closed. In-flight requests and open streams finish, and each connection
+   closes as soon as its response is complete, so the process exits 0 as soon as the last one
+   ends. A request that still arrives on an open connection gets `503 shutting_down` (with the
+   envelope and `x-request-id`; it was not processed, so retrying it is safe). If the drain is
+   not over when the grace period ends, the process logs
+   `grace period elapsed; exiting with requests in flight` with the count and exits 1; streams
+   still running are cut without an SSE error event.
+
+A second signal exits immediately with code 1.
+
+**Choosing the numbers.** `shutdownDelayMs` must cover the time between SIGTERM and the moment
+the load balancer stops sending new requests:
+
+- **Kubernetes.** Pod deletion removes the pod from its EndpointSlices regardless of probes, but
+  kube-proxy and ingress controllers pick the change up a few seconds later, and SIGTERM is sent
+  only after the `preStop` hook. The manifests use a 5 s `preStop` sleep for that propagation
+  (the process is not yet aware and serves normally), then `shutdownDelayMs` 5 s, during which
+  keep-alive connections (which endpoint removal does not move) are closed after their next
+  response, then `shutdownGraceMs` 40 s. `preStop + shutdownDelayMs + shutdownGraceMs` = 50 s
+  must stay below `terminationGracePeriodSeconds` (60 s; the margin covers closing Redis and
+  flushing spans), or the kubelet kills the pod mid-drain. The readiness probe (period 5 s,
+  failure threshold 2) would need up to 10 s to notice the 503, which is why routing does not
+  rely on it during shutdown.
+- **A load balancer that only polls `/readyz`.** Set `shutdownDelayMs` to at least its check
+  interval times its unhealthy threshold, plus its own propagation delay.
+- **Compose / local.** nginx has no active health checks; the 2 s delay moves its pooled
+  connections, and after it nginx retries refused connections on the other replica.
+
+`shutdownGraceMs` should exceed the longest stream you expect to finish during a rollout; raise
+the termination grace period with it. Measured: 300 of 300 in-flight streams completed and the
+process exited 30 ms after the last one; no request routed by a readiness-polling client failed
+([performance.md](performance.md#zero-drop-shutdown)).
 
 ## Reading the gateway's own signals
 
@@ -469,13 +507,13 @@ orders of magnitude, not targets.
 | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `gateway_http_requests_total{route,method,status}`                             | Every HTTP response by route template (`unmatched` for unknown paths). Streams count with the status sent at the start (200), even if they fail later | 5xx near zero; 4xx depends on clients                                                                                                             |
 | `gateway_http_request_duration_seconds{route}`                                 | Histogram of total request duration, streams included end to end                                                                                      | 0.1 to 1 ms added at the median below saturation on loopback (measured)                                                                           |
-| `gateway_http_requests_in_flight`                                              | Requests currently being handled. The scrape of `/metrics` itself counts, so an idle replica reports 1                                                | Proportional to traffic times latency; steady growth means saturation or a stuck upstream                                                         |
+| `gateway_http_requests_in_flight`                                              | API requests currently being handled (probes and `/metrics` are not counted, so an idle replica reports 0)                                            | Proportional to traffic times latency; steady growth means saturation or a stuck upstream                                                         |
 | `gateway_chat_requests_total{tenant,model,provider,outcome}`                   | Chat requests by outcome: `success`, an error `code`, or `client_disconnected`. The source of truth for error rates                                   | `success` dominates; `upstream_*` near zero                                                                                                       |
-| `gateway_chat_time_to_first_token_seconds{model,provider}`                     | Request start to first upstream chunk (before the output content filter's hold-back)                                                                  | Provider TTFT plus about 1 ms (measured)                                                                                                          |
+| `gateway_chat_time_to_first_token_seconds{model,provider,stage}`               | Request start to first content: `stage="client"` when it leaves for the client (after the content filter's hold-back), `stage="upstream"` on arrival  | `upstream`: provider TTFT plus about 1 ms (measured); `client`: the same plus the hold-back when the filter is on                                 |
 | `gateway_chat_active_streams`                                                  | Open SSE responses                                                                                                                                    | Tracks traffic; returns to 0 when idle                                                                                                            |
 | `gateway_tokens_total{tenant,model,provider,type}`                             | Charged tokens (`prompt`, `completion`), including estimates for cut-short streams                                                                    | Follows traffic; sudden jumps per tenant deserve a look                                                                                           |
 | `gateway_upstream_attempts_total{provider,outcome}`                            | Every upstream call by outcome (`success`, an `UpstreamError` kind) plus skipped targets (`circuit_open`)                                             | Attempts per chat request about 1.0                                                                                                               |
-| `gateway_circuit_state{provider,model}`                                        | 0 closed, 1 half-open, 2 open; appears after a target's first use                                                                                     | 0 everywhere                                                                                                                                      |
+| `gateway_circuit_state{provider,model}`                                        | 0 closed, 1 half-open, 2 open; every configured target from startup                                                                                   | 0 everywhere                                                                                                                                      |
 | `gateway_rate_limited_total{tenant,reason}`                                    | Requests refused by `rate_limit` or `quota`                                                                                                           | Zero or explained by known tenants                                                                                                                |
 | `gateway_limits_store_errors_total{op}`                                        | Failed or timed-out Redis operations                                                                                                                  | Zero                                                                                                                                              |
 | `gateway_content_filter_total{rule,action,stage}`                              | Rule matches (`block`/`flag`, `input`/`output`)                                                                                                       | Stable; a spike is either abuse or a too-broad rule                                                                                               |
@@ -483,7 +521,7 @@ orders of magnitude, not targets.
 | `gateway_build_info{version,revision,nodejs_version}`                          | Constant 1, labelled with the running build                                                                                                           | One revision per rollout                                                                                                                          |
 | `gateway_nodejs_eventloop_lag_p99_seconds`                                     | Event-loop delay; the first sign of CPU saturation in a Node process. Sampled at 10 ms resolution, so an idle process reports about 0.011 s           | About 0.011 s idle and up to 300 streams; it rose to 0.043 to 0.060 s at 1 000 concurrent streams, where time to first token also rose (measured) |
 | `gateway_process_cpu_seconds_total`                                            | CPU time; `rate()` near 1 means the single event-loop thread is saturated                                                                             | Well below 1 per replica                                                                                                                          |
-| `gateway_process_resident_memory_bytes`, `gateway_nodejs_heap_size_used_bytes` | Memory. Per open stream it grows with the length of that stream's output until the stream ends                                                        | Heap minimum per 30 s window flat at constant traffic; RSS moves by tens of MiB as the heap grows and shrinks (measured over a 5-minute soak)     |
+| `gateway_process_resident_memory_bytes`, `gateway_nodejs_heap_size_used_bytes` | Memory. Per open stream it is bounded by socket buffers and the pipeline's windows, not by the length of the output                                   | Heap minimum per 30 s window flat at constant traffic; RSS moves by tens of MiB as the heap grows and shrinks (measured over a 5-minute soak)     |
 
 ## How this runbook was verified
 
@@ -497,8 +535,18 @@ process was killed, fail-open admissions and `limits_unavailable`. A local Prome
 scraped both admin ports every second (job `genai-gateway`); every PromQL expression in this
 document was evaluated through its HTTP API and returned a non-empty result for the induced
 condition. Log field names and messages were read from the replicas' JSON output. The same run
-confirmed that an inbound `x-request-id` is reused, that `x-trace-id` continues an inbound
-`traceparent` (even one with the sampled flag off), that the inbound `tracestate` reaches the
-upstream, that fail-open responses carry no `x-ratelimit-*` headers, and that `/readyz` stays
-`200` with `"limitsStore":"down"` during the Redis outage. Client disconnects were not induced in
-this run; they are covered by the gateway's integration tests.
+confirmed that an inbound `x-request-id` is reused, that fail-open responses carry no
+`x-ratelimit-*` headers, and that `/readyz` stays `200` with `"limitsStore":"down"` during the
+Redis outage. Client disconnects were not induced in this run; they are covered by the gateway's
+integration tests.
+
+Changed since that run, and checked separately: the shutdown sequence and its log lines (bench
+`shutdown` scenario and integration tests), the trace-context policy (new trace and link by
+default, no `tracestate` upstream; integration tests only), and the metrics changes. For the
+latter, one gateway with the compose config (in-memory limits) was scraped every second by a
+local Prometheus 3.14 while streamed and failing requests ran: both TTFT queries above returned
+per-alias values (p95 0.24 s at `stage="client"` against 0.10 s at `stage="upstream"`, the
+content filter's hold-back), `gateway_http_requests_in_flight` was 0 at rest, the zero-valued
+`gateway_upstream_attempts_total` and `gateway_circuit_state` series were present before any
+failure, and the first `quota_exceeded` of a tenant showed in
+`increase(gateway_rate_limited_total{reason="quota"}[10m])` on the next scrape.

@@ -1,6 +1,7 @@
 # 0004. Circuit breaker per target, single half-open probe, and which failures count
 
-Status: Accepted
+Status: Accepted. The note on when the gauge series appears is superseded by
+[0017](0017-client-side-ttft-and-zeroed-series.md).
 
 ## Context
 

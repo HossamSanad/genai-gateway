@@ -2,31 +2,33 @@
 
 What the gateway costs and how it behaves under load, measured on one machine over loopback with
 a fake upstream, so that the gateway's own overhead is isolated from model latency. Every number
-here comes from the run recorded in `bench/results/*.json` (4 December 2026, gateway source at
-commit `148021b`); the tables were printed from those files with `npm run tables`. Read the
+here comes from the runs recorded in `bench/results/*.json`, all on 4 December 2026: overhead,
+streaming, soak and rate limits with the gateway source at commit `148021b`; shutdown and
+backpressure re-run after the fixes described below, at commit `0d4e6c6`. The tables were printed
+from those files with `npm run tables`. Read the
 [limitations](#limitations-of-loopback-benchmarking) before using any number for capacity
 planning.
 
 ## Summary
 
-| Question                                      | Result on this machine                                                                                                                                                              |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Added latency, non-streamed, below saturation | p50 +0.13 ms at concurrency 1 and +0.7 ms at 8 (pipeline off); masking adds 0.03 to 0.23 ms, the content filter 0.01 to 0.09 ms on top                                              |
-| Maximum sustainable rate, one process         | about 8 200 req/s pipeline off, 6 600 with masking, 6 100 with masking and filter (direct to the fake upstream: about 49 800)                                                       |
-| Streaming, 100 and 500 concurrent streams     | time to first token +1.4 to 3 ms at p50, per-chunk delivery +0.5 to 1.4 ms; with the content filter, +22 to 26 ms TTFT and +42 to 43 ms per chunk (32-character hold-back)          |
-| Streaming, 1 000 concurrent streams           | the single gateway process saturates (about 50 000 chunks/s): TTFT +104 ms p50, per-chunk +21 ms; every stream still completed                                                      |
-| Content filter with token-sized chunks        | TTFT 52 ms without, 216 ms with the filter (4-character chunks every 20 ms)                                                                                                         |
-| Memory over a 5-minute soak (300 streams)     | 84 858 streams, all complete; heap minimum per 30 s window between 56 and 84 MiB with no upward trend; RSS between 170 and 289 MiB                                                  |
-| Redis limits store                            | +0.2 ms p50 at concurrency 1; saturation throughput 8 177 → 4 820 req/s at concurrency 32                                                                                           |
-| Shared rate limit, two processes              | 131 admitted against a computed maximum of 132 (Redis); 262 with the in-memory store                                                                                                |
-| Shared quota, two processes                   | 50 094 tokens charged against a 50 000 limit, one request being 253 tokens                                                                                                          |
-| Graceful shutdown                             | 300 of 300 in-flight streams ended with `[DONE]`; 4 to 9 requests reset per shutdown in the instant SIGTERM closes the listener; default settings can exit 1 after a complete drain |
-| Backpressure                                  | the upstream is held back (unread gap flat at about 55 MiB for 20 readers), but gateway heap grows one-for-one with bytes delivered per open stream                                 |
+| Question                                      | Result on this machine                                                                                                                                                                  |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Added latency, non-streamed, below saturation | p50 +0.13 ms at concurrency 1 and +0.7 ms at 8 (pipeline off); masking adds 0.03 to 0.23 ms, the content filter 0.01 to 0.09 ms on top                                                  |
+| Maximum sustainable rate, one process         | about 8 200 req/s pipeline off, 6 600 with masking, 6 100 with masking and filter (direct to the fake upstream: about 49 800)                                                           |
+| Streaming, 100 and 500 concurrent streams     | time to first token +1.4 to 3 ms at p50, per-chunk delivery +0.5 to 1.4 ms; with the content filter, +22 to 26 ms TTFT and +42 to 43 ms per chunk (32-character hold-back)              |
+| Streaming, 1 000 concurrent streams           | the single gateway process saturates (about 50 000 chunks/s): TTFT +104 ms p50, per-chunk +21 ms; every stream still completed                                                          |
+| Content filter with token-sized chunks        | TTFT 52 ms without, 216 ms with the filter (4-character chunks every 20 ms)                                                                                                             |
+| Memory over a 5-minute soak (300 streams)     | 84 858 streams, all complete; heap minimum per 30 s window between 56 and 84 MiB with no upward trend; RSS between 170 and 289 MiB                                                      |
+| Redis limits store                            | +0.2 ms p50 at concurrency 1; saturation throughput 8 177 → 4 820 req/s at concurrency 32                                                                                               |
+| Shared rate limit, two processes              | 131 admitted against a computed maximum of 132 (Redis); 262 with the in-memory store                                                                                                    |
+| Shared quota, two processes                   | 50 094 tokens charged against a 50 000 limit, one request being 253 tokens                                                                                                              |
+| Graceful shutdown                             | 300 of 300 in-flight streams ended with `[DONE]`; exit 0 about 30 ms after the last stream; no request from readiness-aware clients failed (before the fix: 4 to 9 resets per shutdown) |
+| Backpressure                                  | the upstream is held back (unread gap flat at about 54 MiB for 20 readers); gateway heap peaked at 61 MiB while 744 MiB were delivered (before the fix: 797 MiB, one-for-one)           |
 
-Three behaviours found here are reproduced by scripts in `bench/src/repro/` (each exits 1 while
-the behaviour reproduces):
+The first full run found three defects. Each has a reproduction in `bench/src/repro/` that exits 1
+while the defect exists; all three now exit 0, and `npm run ci` runs them as regression checks:
 
-1. **Connection resets at SIGTERM** (`npm run repro:shutdown-reset`). See
+1. **Requests failed at SIGTERM** (`npm run repro:shutdown-reset`). See
    [zero-drop shutdown](#zero-drop-shutdown).
 2. **Exit code 1 after a complete drain with default settings**
    (`npm run repro:shutdown-keepalive`). See [zero-drop shutdown](#zero-drop-shutdown).
@@ -44,7 +46,7 @@ cd bench
 npm run bench                       # every scenario, about 25 minutes; builds the gateway first
 npm run bench -- overhead streaming # selected scenarios: overhead streaming soak ratelimit shutdown backpressure
 npm run tables                      # the tables below, printed from bench/results/*.json
-npm run ci                          # fast subset with assertions, about 70 seconds
+npm run ci                          # fast subset with assertions, about three minutes
 ```
 
 `bench/` is a separate npm package with its own lockfile, outside the root `workspaces` glob
@@ -52,12 +54,13 @@ npm run ci                          # fast subset with assertions, about 70 seco
 load generators are built on `node:http` and `worker_threads`, because exact p95 values and
 SSE-aware measurements (time to first token, per-chunk lag, how a stream ended) were needed.
 
-`npm run ci` asserts only properties that do not depend on the machine: every response correct
-(PII restored, streams complete with `[DONE]`), the shared limits within their bounds, shutdown
-completing every in-flight stream with readiness reporting `shutting_down`, backpressure holding,
-and coarse latency ceilings (p99 below 250 ms at concurrency 8, added TTFT below 100 ms) that only
-a broken build would exceed. The two known behaviours above that it observes print `WARN` lines
-instead of failing.
+`npm run ci` (also `npm run bench:ci` at the repository root, which CI runs) asserts only
+properties that do not depend on the machine: every response correct (PII restored, streams
+complete with `[DONE]`), the shared limits within their bounds, shutdown completing every
+in-flight stream with readiness reporting `shutting_down`, exit code 0 and no failed request from
+readiness-aware clients, backpressure holding, the three reproductions exiting 0, and coarse
+latency ceilings (p99 below 250 ms at concurrency 8, added TTFT below 100 ms) that only a broken
+build would exceed.
 
 ## Machine
 
@@ -202,8 +205,10 @@ Interpretation:
   characters: 1 to 2 chunk intervals with this upstream's 27-character chunks (+22 ms TTFT,
   +42 ms per chunk), and 8 intervals with 4-character, token-sized chunks (+165 ms TTFT). A model
   producing 50 tokens per second of about 4 characters each would see the same order of delay.
-- The gateway metric `gateway_chat_time_to_first_token_seconds` is recorded when the first chunk
-  arrives from the upstream, before this hold-back, so it does not include it.
+- This run measured the hold-back from the client side. The gateway's own
+  `gateway_chat_time_to_first_token_seconds` then recorded only the arrival of the first upstream
+  chunk and missed it; it now has `stage="client"` (first content leaving for the client, hold-back
+  included) next to `stage="upstream"` ([ADR 0017](adr/0017-client-side-ttft-and-zeroed-series.md)).
 
 ### Memory over a sustained run
 
@@ -270,91 +275,102 @@ usage.
 
 ## Zero-drop shutdown
 
-The gateway runs as a real process; 300 streams of 3 seconds are started (spread over 0.5 s),
-8 keep-alive clients and 4 new-connection-per-request clients send requests in closed loops, a fresh-connection readiness probe runs every 20 ms, and SIGTERM is sent
-1.5 s in, while every stream is mid-way.
+Re-run on 4 December 2026 at commit `0d4e6c6`, after the two-step shutdown
+([ADR 0015](adr/0015-two-step-shutdown.md)); the first run's results are summarised at the end of
+this section.
 
-| variant                                   | grace ms | keep-alive ms | streams done | last stream ended after SIGTERM ms | exit code | exit after SIGTERM ms | resets |
-| ----------------------------------------- | -------- | ------------- | ------------ | ---------------------------------- | --------- | --------------------- | ------ |
-| probes on admin port                      | 15 000   | 5 000         | 300 / 300    | 2 016                              | 0         | 7 953                 | 5      |
-| probes on main port                       | 15 000   | 5 000         | 300 / 300    | 2 114                              | 0         | 8 081                 | 4      |
-| short keep-alive timeout                  | 15 000   | 1 000         | 300 / 300    | 2 002                              | 0         | 2 020                 | 9      |
-| default grace and keep-alive, 8 s streams | 10 000   | 5 000         | 50 / 50      | 6 970                              | 1         | 10 012                | 5      |
-| grace shorter than streams (6 s streams)  | 2 000    | 5 000         | 0 / 50       | (cut at 2 022)                     | 1         | 2 019                 | 4      |
+The gateway runs as a real process; 300 streams of 3 seconds are started (spread over 0.5 s), and
+SIGTERM is sent 1.5 s in, while every stream is mid-way. A readiness probe on a fresh connection
+runs every 20 ms. Two kinds of steady request traffic run in closed loops:
+
+- **Routed** clients (8 keep-alive, 4 new-connection-per-request) behave like a load balancer:
+  they stop sending new requests once the probe has seen anything but `200`.
+- **Unrouted** clients (2 keep-alive, 1 new-connection) ignore readiness and keep sending until the
+  process has exited, like traffic that bypasses the load balancer.
+
+| variant                                   | delay ms | grace ms | streams done | last stream ended after SIGTERM ms | exit code | exit after SIGTERM ms | routed failed | unrouted resets |
+| ----------------------------------------- | -------- | -------- | ------------ | ---------------------------------- | --------- | --------------------- | ------------- | --------------- |
+| probes on admin port                      | 1 000    | 15 000   | 300 / 300    | 2 056                              | 0         | 2 086                 | 0             | 2               |
+| probes on main port                       | 1 000    | 15 000   | 300 / 300    | 2 047                              | 0         | 2 077                 | 0             | 2               |
+| default grace and keep-alive, 8 s streams | 1 000    | 10 000   | 50 / 50      | 6 998                              | 0         | 7 024                 | 0             | 2               |
+| grace shorter than streams (6 s streams)  | 1 000    | 2 000    | 0 / 50       | (cut at 3 019)                     | 1         | 3 017                 | 0             | 2               |
+
+Keep-alive timeout 5 s in every variant (the default).
 
 What holds:
 
-- **Every in-flight stream completed with `[DONE]`** whenever the grace period covered it (950 of
-  950 across the four graceful variants), and every request the gateway had started processing when SIGTERM arrived completed with `200`.
-- **Readiness** with an admin port: `200 ready` until SIGTERM, `503 {"status":"shutting_down"}`
-  from the first probe after it (within 20 ms) until the drain ended, then connection refused.
-- **New requests after SIGTERM are refused:** new connections get `ECONNREFUSED` from the first
-  millisecond; a request that arrives on a connection that is still open gets Fastify's `503`
-  (`{"error":"Service Unavailable",...}`, `connection: close`, no `x-request-id`), and the gateway
-  logs `request aborted - refusing to accept new requests as server is closing`.
+- **Every in-flight stream completed with `[DONE]`** whenever the grace period covered it (650 of
+  650 across the three graceful variants), and every routed request in flight at SIGTERM
+  completed with `200`.
+- **The process exits as soon as the drain is over:** 30 ms after the last stream ended in the
+  first variant, 26 ms in the third. With the default 5 s keep-alive timeout, the first run
+  needed 5.9 s more, and the third variant exited 1 at 10.0 s.
+- **No request from a routed client failed.** The probe saw `503` 4 to 19 ms after SIGTERM; the 15
+  to 99 requests sent after SIGTERM before the clients stopped were all answered with `200`.
+- **Readiness**: `200 ready` until SIGTERM, then `503 {"status":"shutting_down"}` from the first
+  probe after it. On the main port this lasts for the 1 s delay, then the port refuses
+  connections; on the admin port it lasts until the drain has finished.
+- **Unrouted traffic** was served normally for the whole delay (4 354 to 5 429 `200` responses
+  after SIGTERM per variant), then refused (`ECONNREFUSED`) once the listener closed. In each variant 2 requests
+  were reset, all sent within 2 ms of the listener closing (1 000.8 to 1 001.8 ms after SIGTERM),
+  and at most one request that arrived on an open connection got `503 shutting_down`. A client
+  that ignores readiness and keeps connecting to a closing port can always see this; the delay
+  exists so that a load balancer has stopped first.
+- **Streams longer than the grace period are cut** with a connection reset and no SSE error event
+  (50 of 50 in the last variant); the process logs
+  `grace period elapsed; exiting with requests in flight` with `inFlight: 50` and exits 1. This
+  is the purpose of the grace period.
 
-What does not hold, and why:
+Reproductions (`bench/src/repro/`), before and after the fix:
 
-1. **Requests arriving in the instant of SIGTERM are reset.** 4 to 9 requests per shutdown failed
-   with `ECONNRESET`, all sent between 2.3 ms before and 1.4 ms after the signal by the client's
-   clock (with 8 keep-alive connections, typically one reset per connection that was between
-   requests). `index.ts` flips readiness and calls `app.close()` in the same tick; Node's
-   `server.close()` resets connections still in the accept backlog and destroys every connection it
-   considers idle, including keep-alive connections whose next request has arrived but not been
-   parsed. Reproduction: `npm run repro:shutdown-reset` (19 resets per trial in each of 3 trials
-   with 16 keep-alive and 4 new-connection clients). Nothing in the gateway delays closing the
-   listener after readiness turns `503`, so in production the load balancer must stop sending
-   traffic first (for example a Kubernetes `preStop` sleep longer than endpoint propagation);
-   otherwise requests in flight on the network at that moment fail.
-2. **A complete drain can still end in exit code 1.** The drain waits for idle keep-alive
-   connections until `keepAliveTimeoutMs`: exit came 5.9 s after the last stream ended with the
-   default 5 s keep-alive timeout, and 18 ms after it with 1 s. With the defaults
-   (`shutdownGraceMs` 10 s, `keepAliveTimeoutMs` 5 s), 8-second streams all completed with `[DONE]`
-   at 7.0 s, yet the grace timer fired at 10.0 s: exit code 1 and the log line
-   `grace period elapsed; exiting with requests in flight`, although nothing was in flight.
-   Reproduction: `npm run repro:shutdown-keepalive` (a 6-second stream with a keep-alive client:
-   exit 1 at 10.0 s; the same stream with `Connection: close`: exit 0 at 5.5 s). Consequences: a
-   misleading log line and exit code, and a drain that takes up to `keepAliveTimeoutMs` longer than
-   needed. Until the code closes idle connections during the drain, set `shutdownGraceMs` to at
-   least the longest stream plus `keepAliveTimeoutMs`.
-3. **Streams longer than the grace period are cut** with a connection reset and no SSE error event
-   (50 of 50 in the last variant). This is the documented purpose of the grace period, listed for
-   completeness.
+| script                     | measures                                                                       | before                                                                | after                                   |
+| -------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------- | --------------------------------------- |
+| `repro:shutdown-reset`     | 3 trials; 16 keep-alive + 4 new-connection clients stopping on readiness `503` | 519, 463 and 559 failed requests (18 to 19 resets each, rest refused) | 0, 0, 0 (227 to 317 sent after SIGTERM) |
+| `repro:shutdown-keepalive` | a 6 s stream from a keep-alive client in flight at SIGTERM, default settings   | stream complete, exit 1 at 10.0 s                                     | stream complete, exit 0 11 ms after it  |
 
-Without an admin port the main-port probe was refused from the first probe after SIGTERM; the
-`shutting_down` body is observable only on the admin listener (`docs/architecture.md` now says
-so).
+The "before" column of `repro:shutdown-reset` was measured with the current script against the
+gateway built from the commit before the fix (`4380bf0`).
+
+The first run (commit `148021b`), for comparison: in-flight streams completed as now, but
+SIGTERM flipped readiness and closed the listener in the same instant. 4 to 9 requests per
+shutdown failed with `ECONNRESET`, sent between 2.3 ms before and 1.4 ms after the signal; a
+request on an open keep-alive connection got Fastify's bare `503` without `x-request-id`; the
+main-port probe was refused from SIGTERM on; and the drain waited for idle keep-alive
+connections until `keepAliveTimeoutMs`, so with default settings 8-second streams completed at
+7.0 s but the process exited 1 at 10.0 s.
 
 ## Backpressure
 
-20 slow readers, each reading one socket buffer every 100 ms, against an upstream that sends
-100 MiB per stream as fast as its socket accepts; masking and filter on; 60 seconds.
+Re-run on 4 December 2026 at commit `0d4e6c6`. 20 slow readers, each reading one socket buffer
+every 100 ms, against an upstream that sends 100 MiB per stream as fast as its socket accepts;
+masking and filter on; 60 seconds. Gateway heap before the readers started: 29 MiB.
 
 | t s  | gateway RSS MiB | heap used MiB | client read MiB | upstream wrote MiB | unread gap MiB |
 | ---- | --------------- | ------------- | --------------- | ------------------ | -------------- |
-| 10   | 346             | 176           | 123             | 179                | 56             |
-| 20.1 | 486             | 301           | 247             | 304                | 57             |
-| 30.1 | 588             | 416           | 372             | 427                | 55             |
-| 40.2 | 659             | 534           | 495             | 552                | 56             |
-| 50.2 | 736             | 670           | 620             | 678                | 58             |
-| 60.2 | 497             | 797           | 744             | 799                | 54             |
+| 10.1 | 243             | 40            | 122             | 176                | 55             |
+| 20.1 | 164             | 30            | 247             | 300                | 53             |
+| 30.1 | 166             | 30            | 370             | 424                | 54             |
+| 40.2 | 170             | 31            | 494             | 550                | 56             |
+| 50.2 | 167             | 43            | 619             | 670                | 51             |
+| 60.3 | 146             | 41            | 744             | 797                | 53             |
 
 - **Backpressure works.** The gap between what the upstream wrote and what the clients read stayed
-  at 54 to 58 MiB (about 2.8 MiB per stream, the socket and stream buffers along the path) while
-  745 MiB were delivered; the upstream was held back to the readers' pace. When the readers
+  at 49 to 56 MiB (about 2.7 MiB per stream: the socket and stream buffers along the path) while
+  744 MiB were delivered; the upstream was held back to the readers' pace. When the readers
   disconnected, all 20 upstream requests were aborted and `gateway_chat_active_streams` returned
-  to 0. A single fast reader received a whole 100 MiB stream in 0.93 s (110 MiB/s) through the
+  to 0. A single fast reader received a whole 100 MiB stream in 0.88 s (117 MiB/s) through the
   full pipeline.
-- **Memory is not bounded per stream.** The gateway heap grew by 1.03 MiB for every MiB
-  delivered, to 797 MiB, although only about 55 MiB were in flight. The cause is in the provider
-  adapters: `OpenAiCompatibleProvider.chatStream` and `AnthropicProvider.chatStream` append every
-  delta to a local `content` string, used only to estimate usage if the provider sends none, so
-  each open stream keeps its entire output until it ends. Reproduction:
-  `npm run repro:stream-memory` (one 100 MiB stream through the adapter: live heap after forced
-  collections grows from 10 to 101 MiB; the same stream through the adapter's SSE reader alone
-  stays at 11 MiB). For ordinary completions (kilobytes) this is negligible; it matters for long
-  outputs multiplied by many concurrent, slowly read streams, and it makes "slow client" a memory
-  lever. Counting tokens per delta instead of keeping the text would remove it.
+- **Memory per stream is bounded.** The heap ranged from 29 to 61 MiB over the run, sampled every
+  2 s, without a trend (0.04 MiB of peak heap above the baseline per MiB delivered); RSS peaked at
+  243 MiB in the first 10 s and settled between 146 and 170 MiB.
+- **Before the fix** (first run, commit `148021b`), the heap grew by 1.03 MiB per MiB delivered, to
+  797 MiB, although only about 55 MiB were in flight: both provider adapters appended every
+  delta to a string, used only to estimate usage if the provider sends none, so each open stream
+  kept its entire output. They now keep a running token count (`TokenCounter`) that equals the
+  estimate of the concatenated text, proven by a property test over arbitrary splits.
+  Reproduction, `npm run repro:stream-memory` (one 100 MiB stream through the adapter, live heap
+  after forced collections): before, from 10 to 101 MiB; after, from 10 to 11 MiB, the same as
+  the adapter's SSE reader alone.
 
 ## Limitations of loopback benchmarking
 
@@ -376,6 +392,6 @@ so).
 - **Clock offset.** Per-chunk lag compares timestamps from two processes; only the
   gateway-minus-direct differences are meaningful.
 - **Run-to-run noise.** Overhead cells were repeated three times and ranges are shown; streaming,
-  soak, rate-limit and shutdown runs were done once (plus earlier development runs that showed the
+  soak, rate-limit, shutdown and backpressure runs were done once (plus earlier development runs that showed the
   same pattern), so treat their latency figures as indicative, and their correctness results
   (counts, bounds, exit codes) as exact for that run.

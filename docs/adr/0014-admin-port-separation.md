@@ -1,6 +1,7 @@
 # 0014. Optional admin port for probes and metrics
 
-Status: Accepted
+Status: Accepted. The consequence for probes on the main port during shutdown is superseded by
+[0015](0015-two-step-shutdown.md).
 
 ## Context
 
