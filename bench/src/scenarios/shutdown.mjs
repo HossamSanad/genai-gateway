@@ -20,7 +20,7 @@ import { classifyStreams, openStream } from '../lib/sse-client.mjs';
 
 const now = () => performance.now();
 
-/** One POST; never rejects. Classifies the outcome, including Fastify's own drain 503. */
+/** One POST; never rejects. Classifies the outcome, telling the gateway's 503 shutting_down apart. */
 function post(url, headers, body, agent) {
   const target = new URL(url);
   const payload = Buffer.from(JSON.stringify(body));
