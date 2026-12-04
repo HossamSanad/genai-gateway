@@ -80,9 +80,12 @@ services:
     # Limits are short-lived counters: no persistence needed for a local stack.
     command: ['redis-server', '--save', '', '--appendonly', 'no']
     # Run directly as the image's redis user (the entrypoint would otherwise need SETUID/SETGID to
-    # drop root). /data is the image's VOLUME, so it stays writable under a read-only root.
+    # drop root). The Redis 8 image no longer declares /data as a VOLUME, so under a read-only root
+    # its working directory would be read-only too (BGSAVE, or a SAVE on SHUTDOWN, would fail): a
+    # small tmpfs owned by the redis user keeps it writable and still leaves nothing on disk.
     read_only: true
     user: '999:1000'
+    tmpfs: ['/data:size=64m,mode=0700,uid=999,gid=1000']
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
     healthcheck:
