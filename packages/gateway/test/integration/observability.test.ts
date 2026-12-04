@@ -297,8 +297,11 @@ describe('logs never contain credentials or content', () => {
       'cHJveHk6c2VjcmV0',
       'jane.doe',
       'example.com',
-      '4111',
-      '1234567',
+      // Needles with a space in them: a bare digit run such as '4111' also occurs in random
+      // request ids and timestamps, which made this assertion fail by chance.
+      '4111 1111',
+      '1111 1111 1111',
+      '30 1234567',
       'deterministic mock response',
       'Summarize:',
     ]) {

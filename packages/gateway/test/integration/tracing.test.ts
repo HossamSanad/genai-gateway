@@ -121,7 +121,14 @@ function expectNoContent(content: readonly string[]): void {
   for (const text of content) expect(exported).not.toContain(text);
 }
 
-const leakCandidates = ['Hello gateway', '4111', 'deterministic mock response', DEMO_KEY];
+// Needles with a space in them: a bare digit run such as '4111' also occurs in random span ids.
+const leakCandidates = [
+  'Hello gateway',
+  '4111 1111',
+  '1111 1111 1111',
+  'deterministic mock response',
+  DEMO_KEY,
+];
 
 describe('OpenTelemetry tracing', () => {
   it('records a server span with gen_ai attributes and one child per upstream attempt (fallback)', async () => {
