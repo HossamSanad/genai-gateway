@@ -1,0 +1,19 @@
+{
+  "name": "@genai-gateway/bench",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Load, streaming, limits, shutdown and backpressure benchmarks for the gateway (localhost only)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build:gateway": "npm run build --prefix ../packages/gateway",
+    "bench": "npm run build:gateway && node src/run.mjs",
+    "ci": "npm run build:gateway && node src/ci.mjs",
+    "repro:shutdown-keepalive": "npm run build:gateway && node src/repro/shutdown-keepalive-exit.mjs",
+    "repro:shutdown-reset": "npm run build:gateway && node src/repro/shutdown-reset-race.mjs",
+    "repro:stream-memory": "npm run build:gateway && node --expose-gc src/repro/stream-retains-content.mjs",
+    "tables": "node src/tables.mjs"
+  }
+}
