@@ -10,7 +10,14 @@ Redis), masks PII before it leaves, filters content in both directions, retries 
 across providers behind circuit breakers, and exports Prometheus metrics, OpenTelemetry traces
 and one structured access-log line per request. It is a TypeScript service on Node.js 22 and
 Fastify, with a typed client SDK, Kubernetes and compose deployments, alerting rules with tests,
-and a benchmark harness whose findings drove the last round of fixes.
+and a benchmark harness whose findings drove the last round of fixes. Besides replayed provider
+formats, it has been run against a real model (Ollama with `qwen2.5:1.5b`); what that found is in
+[docs/live-testing.md](docs/live-testing.md).
+
+![Terminal recording: the gateway starts with the example config, a streamed completion arrives chunk by chunk, an e-mail address goes through masking and comes back, and the tool-calling example runs a two-turn agent loop](docs/images/quickstart.gif)
+
+<sub>The quickstart below, recorded with [vhs](https://github.com/charmbracelet/vhs) from
+[`docs/images/quickstart.tape`](docs/images/quickstart.tape) against the mock provider.</sub>
 
 ## Features
 
@@ -23,9 +30,10 @@ and a benchmark harness whose findings drove the last round of fixes.
   PII in tool results and arguments is masked before the provider and restored, JSON-escaped, in
   the arguments the client executes; the content filter reads arguments with JSON escapes
   decoded. The gateway executes no tool.
-- **Providers**: `openai-compatible` (OpenAI, Ollama, vLLM, LM Studio), `anthropic` (Messages
-  API, translated both ways) and a deterministic `mock` with failure injection. Adapters are
-  hand-written over `fetch`; no provider SDKs.
+- **Providers**: `openai-compatible` (OpenAI, Ollama, vLLM, LM Studio; `toolChoice: emulated` for
+  servers that ignore `tool_choice`), `anthropic` (Messages API, translated both ways) and a
+  deterministic `mock` with failure injection. Adapters are hand-written over `fetch`; no provider
+  SDKs. Run live against Ollama 0.40.19; the hosted OpenAI and Anthropic APIs are not yet.
 - **Resilience**: per-attempt timeouts (also as an idle timeout between stream chunks), retries
   with full-jitter backoff that honour `retry-after`, fallback to the next target, and a circuit
   breaker per provider and model with a single half-open probe. Retry and fallback stop at the
@@ -136,8 +144,10 @@ This is a deterministic mock response from mock-1. You said: Stream this { promp
 
 Three attempts on the failing target (one try, two retries), then the fallback. Ctrl-C in the
 first terminal drains and exits. Next steps: `node examples/resilience/index.mjs` for typed
-errors and rate limits, `node examples/tool-calling/index.mjs` for a tool-calling loop, or the [compose stack](deploy/README.md#local-stack-docker-compose) for
-two replicas with Redis, Prometheus, Grafana and Jaeger.
+errors and rate limits, `node examples/tool-calling/index.mjs` for a tool-calling loop,
+[examples/ollama](examples/ollama/README.md) for a real local model, or the
+[compose stack](deploy/README.md#local-stack-docker-compose) for two replicas with Redis,
+Prometheus, Grafana and Jaeger.
 
 ## How a request flows
 
@@ -169,7 +179,8 @@ fall back or open a circuit) and the streaming rules:
 [architecture: providers](docs/architecture.md#providers-srcproviders),
 [routing and resilience](docs/architecture.md#routing-and-resilience-srcrouting),
 [ADR 0003](docs/adr/0003-retry-and-fallback-before-first-byte.md) to
-[0005](docs/adr/0005-fallback-on-auth-and-not-found.md).
+[0005](docs/adr/0005-fallback-on-auth-and-not-found.md). What happened against a real model, scenario by scenario:
+[live testing](docs/live-testing.md).
 
 **Orchestration pipeline.** [Templating, masking and the content filter](docs/architecture.md#orchestration-pipeline-srcpipeline),
 with their ordering ([ADR 0007](docs/adr/0007-content-filter-ordering-and-window.md)). The
@@ -190,6 +201,16 @@ happens when Redis fails: [architecture](docs/architecture.md#tenancy-authentica
 [SLOs](deploy/observability/prometheus/rules/gateway-slo.yml) with
 [promtool tests](deploy/observability/prometheus/tests); the [runbook](docs/runbook.md) has one
 section per alert and a table for every error code.
+
+![Grafana dashboard with request rate, 5xx ratio, p95 time to first token, active streams, two replicas up, two open circuits, and request, error and latency panels over ten minutes](docs/images/grafana-dashboard.png)
+
+_The provisioned Grafana dashboard on the compose stack under live traffic: two replicas, request
+rate, time to first token, open streams and circuit state._
+
+![Jaeger trace of POST /v1/chat/completions: templating, masking and content-filter spans, three failed chat flaky-1 attempt spans with error.type server, then a chat mock-1 span](docs/images/jaeger-retry-fallback-trace.png)
+
+_A `resilient` request in Jaeger: three attempts at `mock-flaky` fail, then the gateway falls back
+to `mock` and answers 200._
 
 **Security.** [Threat model](docs/security.md) with trust boundaries, the protections in the
 code, residual risks and known limitations; [reporting a vulnerability](SECURITY.md).
@@ -214,13 +235,17 @@ distroless Node.js 22, UID 65532, read-only root filesystem), a compose stack (t
 behind nginx sharing limits through Redis, with Prometheus, Grafana, an OpenTelemetry collector
 and Jaeger), and Kubernetes manifests (Kustomize base with `dev` and `prod` overlays, probes,
 PodDisruptionBudget, HPA, NetworkPolicy, a shutdown timeline that adds up, and a Prometheus
-Operator component).
+Operator component). An [end-to-end test on kind](deploy/README.md#kubernetes) applies the dev
+overlay to a real cluster, checks probes, shared rate limits across pods, the NetworkPolicies and
+the read-only, non-root containers, then runs `kubectl rollout restart` under non-streaming and
+SSE load and fails on a single failed request or a stream without `[DONE]`.
 
 **CI/CD and supply chain.** [CI](.github/workflows/ci.yml) runs format, lint and type checks,
 the tests with coverage thresholds on Node 22 and 24 against a real Redis, the examples smoke
 test and the benchmark's CI profile, `npm audit` and registry signature checks, hadolint, an
-image build with a container smoke test and a Trivy scan, Kubernetes validation (kustomize,
-kubeconform, the gateway's own config schema), `promtool` rule tests and actionlint.
+image build with a container smoke test and a Trivy scan, the kind end-to-end test on that image
+(`k8s-e2e`), Kubernetes validation (kustomize, kubeconform, the gateway's own config schema),
+`promtool` rule tests and actionlint. The live tests against a model are not in CI.
 [CodeQL](.github/workflows/codeql.yml), [dependency review and gitleaks](.github/workflows/security.yml)
 and Dependabot run alongside. [Releases](.github/workflows/release.yml) build multi-arch images,
 sign them keylessly with cosign and attach SLSA provenance and an SPDX SBOM. Actions are pinned
@@ -234,31 +259,42 @@ timeouts and cancellation. Its contract tests drive the real gateway.
 **Examples.** [quickstart](examples/quickstart/README.md),
 [resilience](examples/resilience/README.md) and [tool calling](examples/tool-calling/README.md),
 a minimal agent loop whose tool receives the real e-mail address while the provider only sees a
-placeholder (all three run in CI), and a
-[SAP CAP service](examples/cap-service/README.md) that exposes an OData action implemented
-through the gateway.
+placeholder (all three run in CI), [a local Ollama model](examples/ollama/README.md) behind the
+gateway with captured output, and a [SAP CAP service](examples/cap-service/README.md) that
+exposes an OData action implemented through the gateway.
 
 **Design decisions.** Eighteen [architecture decision records](docs/adr/README.md), each with
 the costs of the choice and the alternatives rejected.
 
 ## Limitations and roadmap
 
-- **Not run against the live OpenAI or Anthropic APIs.** The adapters are tested against local
-  fake upstreams that replay the documented request, response and stream formats, including
-  malformed streams, mid-stream disconnects and error statuses; the first contact with a real
-  provider account is still to come.
+- **One real model, no hosted provider.** The `openai-compatible` adapter has been run against
+  Ollama 0.40.19 with `qwen2.5:1.5b`: chat, streaming, templates, masking, tool calls streamed and
+  not, an agent loop, fallback and circuit recovery with Ollama stopped and restarted, timeouts,
+  disconnects and slow readers ([live testing](docs/live-testing.md)). It found two defects, both
+  fixed: `stream_options` was rejected, and Ollama ignores `tool_choice` and
+  `parallel_tool_calls`, which the gateway now emulates. The hosted OpenAI and Anthropic APIs,
+  vLLM, LM Studio and larger models have not been run; their adapters are tested against recorded
+  and documented formats only.
 - **Chat with text and function tools only.** No images or other content parts, embeddings or
   other endpoints; thinking blocks from providers are dropped. Tool calling covers client-side
   function tools: no Anthropic server tools (web search, code execution), no legacy
   `functions`/`function_call` fields, and `strict` is not applied on Anthropic
-  ([ADR 0018](docs/adr/0018-tool-calling.md) lists what is left out and why). Tool calling has
-  been run against fake upstreams in the recorded OpenAI, Ollama and Anthropic formats, not yet
-  against a live model.
+  ([ADR 0018](docs/adr/0018-tool-calling.md) lists what is left out and why). Against Ollama,
+  `tool_choice: required` cannot be enforced and a named choice only narrows the tools offered.
+- **Placeholder masking depends on the model copying placeholders.** A model that writes
+  `<EMAIL_1_3f9a2c7e>` back intact gets the real value restored; one that mangles it (`<EMAIL>`)
+  returns the mangled text, never the value. With `qwen2.5:1.5b`, a tool received the real
+  address in 32 of 80 requests (40 %) against 39 of 40 with masking off, and all three of an
+  e-mail, IBAN and card came back in 53 of 80 requests (66 %) against 31 of 40 unmasked. Larger
+  models were not measured. The provider never saw a value in any of these runs.
 - **Rule-based safety.** PII detection covers four entity types with regular expressions and
   checksums; the content filter is operator regexes with no complexity check. A model-based
   classifier would sit behind the same pipeline interface.
 - **Token estimates.** When a provider reports no usage, the gateway's own tokeniser estimates it;
-  it does not match provider tokenisers exactly.
+  it does not match provider tokenisers exactly. Against Ollama, completion estimates were 0.75 to
+  1.01 times the server's count, and prompt estimates about 30 tokens low, because the server's
+  chat template is invisible to the gateway.
 - **Single Redis endpoint.** One connection from a URL; no Sentinel or Cluster support.
 - **Static configuration.** Tenants, keys and limits are read at startup; changing them is a
   restart (a rolling one in Kubernetes, triggered by the hashed ConfigMap).
@@ -268,15 +304,15 @@ the costs of the choice and the alternatives rejected.
 - **Measured on one machine over loopback.** Network, TLS and real provider latency are not in
   the numbers; see the benchmark's [limitations](docs/performance.md#limitations-of-loopback-benchmarking).
 
-Next: running the adapters against provider sandboxes in CI, including tool calling, and Redis
-Sentinel support.
+Next: running the adapters against the hosted OpenAI and Anthropic APIs, including tool calling,
+and Redis Sentinel support.
 
 ## Project layout
 
 ```
 packages/gateway   the service (@genai-gateway/server): src/ and unit + integration tests
 packages/sdk       the TypeScript client (@genai-gateway/sdk)
-examples/          quickstart, resilience, tool calling, SAP CAP service
+examples/          quickstart, resilience, tool calling, Ollama, SAP CAP service
 bench/             benchmark harness, reproductions of fixed defects, recorded results
 deploy/            Dockerfile helpers, compose stack, Kubernetes, Prometheus rules, Grafana
 docs/              architecture, ADRs, runbook, security, performance
@@ -292,6 +328,7 @@ npm ci                   # install (Node.js 22.13+)
 npm run build            # compile both packages
 npm test                 # unit and integration tests; Redis tests use REDIS_URL or a local redis-server
 npm run test:coverage    # the same with coverage thresholds
+npm run test:live        # opt-in, against a real model: see docs/live-testing.md
 npm run typecheck && npm run lint && npm run format:check
 npm run examples:smoke   # starts the gateway and runs the examples against it
 npm run bench:ci         # benchmark CI profile with assertions, about 90 seconds

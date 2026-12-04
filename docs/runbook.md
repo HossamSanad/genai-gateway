@@ -497,7 +497,10 @@ the load balancer stops sending new requests:
 `shutdownGraceMs` should exceed the longest stream you expect to finish during a rollout; raise
 the termination grace period with it. Measured: 300 of 300 in-flight streams completed and the
 process exited 30 ms after the last one; no request routed by a readiness-polling client failed
-([performance.md](performance.md#zero-drop-shutdown)).
+([performance.md](performance.md#zero-drop-shutdown)). On Kubernetes, the [kind end-to-end test](../deploy/README.md#kubernetes)
+(CI job `k8s-e2e`) restarts both pods with `kubectl rollout restart` under request and stream
+load and fails on any failed request or unfinished stream; it does not cover multiple nodes or a
+cloud load balancer.
 
 ## Reading the gateway's own signals
 

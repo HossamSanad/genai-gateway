@@ -339,6 +339,13 @@ main-port probe was refused from SIGTERM on; and the drain waited for idle keep-
 connections until `keepAliveTimeoutMs`, so with default settings 8-second streams completed at
 7.0 s but the process exited 1 at 10.0 s.
 
+This measures one process with a probing client standing in for the load balancer. The same
+sequence under Kubernetes (preStop, endpoint removal, the termination grace period) is exercised
+by the [kind end-to-end test](../deploy/README.md#kubernetes) (`deploy/k8s/e2e/e2e.sh`, CI job
+`k8s-e2e`): a `kubectl rollout restart` of both pods under non-streaming and SSE load must
+complete without a single failed request or a stream that did not end with `[DONE]`. It is a
+pass/fail check on a single-node cluster, not a measurement.
+
 ## Backpressure
 
 Re-run on 4 December 2026 at commit `0d4e6c6`. 20 slow readers, each reading one socket buffer
@@ -385,7 +392,10 @@ masking and filter on; 60 seconds. Gateway heap before the readers started: 29 M
   same request rate, real traffic therefore holds far more requests and streams open at once
   (Little's law), and the gateway's added milliseconds are a much smaller share of what clients
   experience. The saturation rates are an upper bound on what one process can route, not a
-  capacity figure.
+  capacity figure. Against a real local model (Ollama, about 9 ms per token), the gateway added
+  0 to 5 ms to the time to first token with the pipeline off and 31 to 51 ms with masking and the
+  content filter on, the hold-back's 32 characters being about 6 tokens
+  ([live testing](live-testing.md)).
 - **One process.** The gateway runs one Node event loop per process and scales by replicas; the
   numbers are per process.
 - **Tracing off.** OTLP export and span creation were not enabled in these runs.
