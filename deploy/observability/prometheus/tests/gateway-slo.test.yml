@@ -1,0 +1,126 @@
+# promtool test rules deploy/observability/prometheus/tests/*.test.yml
+rule_files:
+  - ../rules/gateway-slo.yml
+evaluation_interval: 1m
+
+tests:
+  # Error-free traffic: the error ratio is recorded as 0 (not absent), nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="200"}'
+        values: '0+600x90'
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="429"}'
+        values: '0+100x90'
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",le="4.0"}'
+        values: '0+600x90'
+      - series: 'gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai"}'
+        values: '0+600x90'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate5m
+        eval_time: 60m
+        exp_samples:
+          - labels: 'gateway:slo_availability_errors:ratio_rate5m'
+            value: 0
+      - expr: gateway:slo_ttft_slow:ratio_rate1h
+        eval_time: 80m
+        exp_samples:
+          - labels: 'gateway:slo_ttft_slow:ratio_rate1h'
+            value: 0
+    alert_rule_test:
+      - { eval_time: 80m, alertname: GatewayErrorBudgetBurn }
+      - { eval_time: 80m, alertname: GatewayErrorBudgetBurnSlow }
+      - { eval_time: 80m, alertname: GatewayLatencyBudgetBurn }
+      - { eval_time: 80m, alertname: GatewayLatencyBudgetBurnSlow }
+
+  # Outage: 10 % of /v1 requests fail (burn rate 20x) after 6 hours of clean traffic.
+  # The 1h window crosses 14.4 x 0.5 % = 7.2 % once ~43 minutes of the hour are bad, then "for: 2m";
+  # the 6h / 30m pair needs 3 % over 6 hours (~1.8 hours of outage) and is not reached here.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="200"}'
+        values: '0+600x360 216540+540x119'
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="503"}'
+        values: '0x360 60+60x119'
+    promql_expr_test:
+      - expr: gateway:slo_availability_errors:ratio_rate5m
+        eval_time: 6h30m
+        exp_samples:
+          - labels: 'gateway:slo_availability_errors:ratio_rate5m'
+            value: 0.1
+    alert_rule_test:
+      # 30 minutes in, the short windows burn but the 1h and 6h windows have not caught up.
+      - eval_time: 6h30m
+        alertname: GatewayErrorBudgetBurn
+      # 40 bad minutes: 1h ratio 6.7 %, still under 7.2 %.
+      - eval_time: 6h40m
+        alertname: GatewayErrorBudgetBurn
+      # 50 bad minutes: 1h ratio ~8.3 % (with rate extrapolation), crossed ~7 minutes ago.
+      - eval_time: 6h50m
+        alertname: GatewayErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: critical, slo: availability }
+            exp_annotations:
+              summary: genai-gateway is burning its availability error budget fast
+              description: >-
+                The 5xx ratio is high enough to exhaust the 30-day error budget (0.5 %) within days.
+                1h ratio 8.345%.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-error-rate
+
+  # A short blip (5 minutes of 10 % errors, then healthy) must not page once it is over: the 5m
+  # window recovers, so the "and" with the short window stops the alert.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="200"}'
+        values: '0+600x60 36540+540x4 39300+600x59'
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="503"}'
+        values: '0x60 60+60x4 300x60'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: GatewayErrorBudgetBurn
+
+  # Slow burn: 2 % errors (4x budget) for a day -> ticket, no page.
+  - interval: 10m
+    input_series:
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="200"}'
+        values: '0+5880x200'
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="500"}'
+        values: '0+120x200'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: GatewayErrorBudgetBurn
+      - eval_time: 26h
+        alertname: GatewayErrorBudgetBurnSlow
+        exp_alerts:
+          - exp_labels: { severity: warning, slo: availability }
+            exp_annotations:
+              summary: genai-gateway is steadily consuming its availability error budget
+              description: >-
+                At the current 5xx ratio the 30-day error budget (0.5 %) runs out before the end of
+                the window.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-error-rate
+
+  # Latency: 25 % of streams wait more than 4 s for the first token (burn rate 25x) -> page.
+  # Bucket labels are written the way Prometheus 3 stores them (le="4.0").
+  - interval: 1m
+    input_series:
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",le="4.0"}'
+        values: '0+75x90'
+      - series: 'gateway_chat_time_to_first_token_seconds_count{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai"}'
+        values: '0+100x90'
+    promql_expr_test:
+      - expr: gateway:slo_ttft_slow:ratio_rate1h
+        eval_time: 80m
+        exp_samples:
+          - labels: 'gateway:slo_ttft_slow:ratio_rate1h'
+            value: 0.25
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: GatewayLatencyBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: critical, slo: latency }
+            exp_annotations:
+              summary: genai-gateway is burning its time-to-first-token error budget fast
+              description: >-
+                Too many streams wait more than 4 s for their first token: at this rate the 30-day
+                budget (1 %) is exhausted within days.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-latency

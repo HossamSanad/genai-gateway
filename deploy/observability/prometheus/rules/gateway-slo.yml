@@ -1,0 +1,211 @@
+# Service level objectives for genai-gateway, as recording rules plus multi-window, multi-burn-rate
+# alerts (Google SRE Workbook, "Alerting on SLOs", table 5-8).
+#
+# SLO 1, availability: 99.5 % of /v1 API requests over 30 days are not answered with a 5xx.
+#   Error budget 0.5 %. 4xx (including 429 rate limiting and 499 client disconnects) are correct
+#   answers, not failures. Upstream failures that the gateway could not route around (502/503/504)
+#   count: that is what the client experiences.
+# SLO 2, latency: 99 % of streamed completions deliver their first token within 4 s over 30 days.
+#   Error budget 1 %. Time to first token is the latency users perceive for streams; the duration
+#   of a whole request is dominated by the length of the completion and is not a useful SLI.
+#   4 s is a histogram bucket boundary, so the SLI is exact, not interpolated. prom-client exposes
+#   it as le="4"; Prometheus 3 normalises classic-histogram le values to le="4.0" on ingestion,
+#   so the matcher accepts both.
+#
+# Burn rate = observed bad ratio / error budget. Alert when both a long and a short window burn
+# fast (the short window makes the alert stop soon after the problem is fixed):
+#   page:   14.4x over 1h and 5m (2 % of the 30-day budget in 1 hour)
+#           6x    over 6h and 30m (5 % of the budget in 6 hours)
+#   ticket: 3x    over 1d and 2h  (10 % of the budget in 1 day)
+#           1x    over 3d and 6h  (10 % of the budget in 3 days)
+#
+# With no traffic in a window the ratio is NaN (0/0) and no alert fires.
+groups:
+  - name: genai-gateway.slo.availability
+    interval: 30s
+    rules:
+      - record: gateway:slo_availability_errors:ratio_rate5m
+        expr: |
+          (sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+",status=~"5.."}[5m])) or vector(0))
+          /
+          sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+"}[5m]))
+      - record: gateway:slo_availability_errors:ratio_rate30m
+        expr: |
+          (sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+",status=~"5.."}[30m])) or vector(0))
+          /
+          sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+"}[30m]))
+      - record: gateway:slo_availability_errors:ratio_rate1h
+        expr: |
+          (sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+",status=~"5.."}[1h])) or vector(0))
+          /
+          sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+"}[1h]))
+      - record: gateway:slo_availability_errors:ratio_rate2h
+        expr: |
+          (sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+",status=~"5.."}[2h])) or vector(0))
+          /
+          sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+"}[2h]))
+      - record: gateway:slo_availability_errors:ratio_rate6h
+        expr: |
+          (sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+",status=~"5.."}[6h])) or vector(0))
+          /
+          sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+"}[6h]))
+      - record: gateway:slo_availability_errors:ratio_rate1d
+        expr: |
+          (sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+",status=~"5.."}[1d])) or vector(0))
+          /
+          sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+"}[1d]))
+      - record: gateway:slo_availability_errors:ratio_rate3d
+        expr: |
+          (sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+",status=~"5.."}[3d])) or vector(0))
+          /
+          sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+"}[3d]))
+
+      - alert: GatewayErrorBudgetBurn
+        expr: |
+          (
+            gateway:slo_availability_errors:ratio_rate1h > (14.4 * 0.005)
+            and
+            gateway:slo_availability_errors:ratio_rate5m > (14.4 * 0.005)
+          )
+          or
+          (
+            gateway:slo_availability_errors:ratio_rate6h > (6 * 0.005)
+            and
+            gateway:slo_availability_errors:ratio_rate30m > (6 * 0.005)
+          )
+        for: 2m
+        labels:
+          severity: critical
+          slo: availability
+        annotations:
+          summary: genai-gateway is burning its availability error budget fast
+          description: >-
+            The 5xx ratio is high enough to exhaust the 30-day error budget (0.5 %) within days.
+            1h ratio {{ with query "gateway:slo_availability_errors:ratio_rate1h" }}{{ . | first | value | humanizePercentage }}{{ end }}.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-error-rate
+
+      - alert: GatewayErrorBudgetBurnSlow
+        expr: |
+          (
+            gateway:slo_availability_errors:ratio_rate1d > (3 * 0.005)
+            and
+            gateway:slo_availability_errors:ratio_rate2h > (3 * 0.005)
+          )
+          or
+          (
+            gateway:slo_availability_errors:ratio_rate3d > (1 * 0.005)
+            and
+            gateway:slo_availability_errors:ratio_rate6h > (1 * 0.005)
+          )
+        for: 15m
+        labels:
+          severity: warning
+          slo: availability
+        annotations:
+          summary: genai-gateway is steadily consuming its availability error budget
+          description: >-
+            At the current 5xx ratio the 30-day error budget (0.5 %) runs out before the end of
+            the window.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-error-rate
+
+  - name: genai-gateway.slo.latency
+    interval: 30s
+    rules:
+      # Slow ratio = 1 - (streams with first token <= 4 s) / (all streams).
+      - record: gateway:slo_ttft_slow:ratio_rate5m
+        expr: |
+          1 - (
+            sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[5m]))
+            /
+            sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[5m]))
+          )
+      - record: gateway:slo_ttft_slow:ratio_rate30m
+        expr: |
+          1 - (
+            sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[30m]))
+            /
+            sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[30m]))
+          )
+      - record: gateway:slo_ttft_slow:ratio_rate1h
+        expr: |
+          1 - (
+            sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[1h]))
+            /
+            sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[1h]))
+          )
+      - record: gateway:slo_ttft_slow:ratio_rate2h
+        expr: |
+          1 - (
+            sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[2h]))
+            /
+            sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[2h]))
+          )
+      - record: gateway:slo_ttft_slow:ratio_rate6h
+        expr: |
+          1 - (
+            sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[6h]))
+            /
+            sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[6h]))
+          )
+      - record: gateway:slo_ttft_slow:ratio_rate1d
+        expr: |
+          1 - (
+            sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[1d]))
+            /
+            sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[1d]))
+          )
+      - record: gateway:slo_ttft_slow:ratio_rate3d
+        expr: |
+          1 - (
+            sum(rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",le=~"4|4\\.0"}[3d]))
+            /
+            sum(rate(gateway_chat_time_to_first_token_seconds_count{job="genai-gateway"}[3d]))
+          )
+
+      - alert: GatewayLatencyBudgetBurn
+        expr: |
+          (
+            gateway:slo_ttft_slow:ratio_rate1h > (14.4 * 0.01)
+            and
+            gateway:slo_ttft_slow:ratio_rate5m > (14.4 * 0.01)
+          )
+          or
+          (
+            gateway:slo_ttft_slow:ratio_rate6h > (6 * 0.01)
+            and
+            gateway:slo_ttft_slow:ratio_rate30m > (6 * 0.01)
+          )
+        for: 2m
+        labels:
+          severity: critical
+          slo: latency
+        annotations:
+          summary: genai-gateway is burning its time-to-first-token error budget fast
+          description: >-
+            Too many streams wait more than 4 s for their first token: at this rate the 30-day
+            budget (1 %) is exhausted within days.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-latency
+
+      - alert: GatewayLatencyBudgetBurnSlow
+        expr: |
+          (
+            gateway:slo_ttft_slow:ratio_rate1d > (3 * 0.01)
+            and
+            gateway:slo_ttft_slow:ratio_rate2h > (3 * 0.01)
+          )
+          or
+          (
+            gateway:slo_ttft_slow:ratio_rate3d > (1 * 0.01)
+            and
+            gateway:slo_ttft_slow:ratio_rate6h > (1 * 0.01)
+          )
+        for: 15m
+        labels:
+          severity: warning
+          slo: latency
+        annotations:
+          summary: genai-gateway is steadily consuming its time-to-first-token error budget
+          description: >-
+            At the current share of slow first tokens the 30-day budget (1 %) runs out before the
+            end of the window.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-latency

@@ -1,0 +1,153 @@
+# Alerting rules for genai-gateway. Metric names and labels are the ones exported by
+# packages/gateway/src/observability/metrics.ts (documented in docs/architecture.md).
+#
+# Conventions
+# - The gateway's scrape job is named "genai-gateway" (compose: job_name; Kubernetes: the
+#   ServiceMonitor takes it from the Service's app.kubernetes.io/name label).
+# - severity: critical = page, warning = ticket / business hours, info = no notification.
+# - Every alert links to its section in docs/runbook.md.
+# - Unit tests: deploy/observability/prometheus/tests (promtool test rules).
+groups:
+  - name: genai-gateway.availability
+    rules:
+      - alert: GatewayAllTargetsDown
+        # Nothing to scrape at all (every replica down, or the target disappeared from discovery).
+        expr: sum(up{job="genai-gateway"}) == 0 or absent(up{job="genai-gateway"})
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: No genai-gateway replica is up
+          description: Prometheus has not been able to scrape any genai-gateway replica for 2 minutes.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#gateway-down
+
+      - alert: GatewayTargetDown
+        # One replica is down while others still serve: capacity is reduced, traffic still flows.
+        expr: up{job="genai-gateway"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'genai-gateway replica {{ $labels.instance }} is down'
+          description: 'Scrapes of {{ $labels.instance }} have failed for 5 minutes.'
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#gateway-down
+
+      - alert: GatewayHighErrorRate
+        # Static backstop next to the SLO burn-rate alerts (gateway-slo.yml): more than 5 % of API
+        # requests answered with 5xx for 10 minutes, with at least some traffic.
+        expr: |
+          (
+            sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+",status=~"5.."}[5m]))
+            /
+            sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+"}[5m]))
+          ) > 0.05
+          and
+          sum(rate(gateway_http_requests_total{job="genai-gateway",route=~"/v1/.+"}[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'genai-gateway 5xx ratio is {{ $value | humanizePercentage }}'
+          description: >-
+            More than 5 % of /v1 requests have failed with a 5xx status for 10 minutes. Check
+            gateway_chat_requests_total by outcome to see which error code dominates.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-error-rate
+
+  - name: genai-gateway.latency
+    rules:
+      - alert: GatewayHighTimeToFirstToken
+        # p95 time to first streamed token per model alias over 4 s for 15 minutes.
+        expr: |
+          histogram_quantile(0.95,
+            sum by (model, le) (rate(gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway"}[5m]))
+          ) > 4
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'p95 time to first token for {{ $labels.model }} is {{ $value | humanizeDuration }}'
+          description: >-
+            Streaming clients of model alias {{ $labels.model }} wait more than 4 s for the first
+            token (p95, 15 minutes). Usually the upstream provider; also check retries and the
+            event loop lag.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-latency
+
+      - alert: GatewayEventLoopLag
+        # A blocked event loop delays every request on that replica, whatever the provider does.
+        expr: gateway_nodejs_eventloop_lag_p99_seconds{job="genai-gateway"} > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Event loop lag p99 on {{ $labels.instance }} is {{ $value | humanizeDuration }}'
+          description: >-
+            The Node.js event loop on {{ $labels.instance }} has had a p99 lag above 200 ms for
+            10 minutes: the replica is CPU-starved or doing synchronous work.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-latency
+
+  - name: genai-gateway.upstreams
+    rules:
+      - alert: GatewayCircuitOpen
+        # gateway_circuit_state: 0 closed, 1 half-open, 2 open. Each replica has its own breakers,
+        # so take the worst state across replicas. ">= 1" because a failing half-open probe
+        # flips the state between 2 and 1; any sample at 0 means the target recovered.
+        expr: max by (provider, model) (gateway_circuit_state{job="genai-gateway"}) >= 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Circuit for {{ $labels.provider }}/{{ $labels.model }} has been open for 5 minutes'
+          description: >-
+            Requests skip this target and fall back to the next one of their model alias (or fail
+            with upstream_unavailable if there is none).
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#circuit-open
+
+      - alert: GatewayUpstreamFailures
+        # Share of real upstream calls that failed, per provider. "client" errors are caused by the
+        # request, not the provider; "circuit_open" attempts never reached the provider.
+        expr: |
+          (
+            sum by (provider) (rate(gateway_upstream_attempts_total{job="genai-gateway",outcome!~"success|client|circuit_open"}[5m]))
+            /
+            sum by (provider) (rate(gateway_upstream_attempts_total{job="genai-gateway",outcome!="circuit_open"}[5m]))
+          ) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value | humanizePercentage }} of calls to {{ $labels.provider }} fail'
+          description: >-
+            More than 20 % of upstream attempts to {{ $labels.provider }} have failed for
+            10 minutes. Retries and fallback may still hide it from clients; see
+            gateway_upstream_attempts_total by outcome for the failure kind.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#upstream-failures
+
+  - name: genai-gateway.limits
+    rules:
+      - alert: GatewayLimitsStoreErrors
+        # Any sustained limit-store failure: with fail-open, rate limits and quotas are not being
+        # enforced; with fail-closed, requests are being rejected with 503 limits_unavailable.
+        expr: sum by (op) (rate(gateway_limits_store_errors_total{job="genai-gateway"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Limit store (Redis) operation {{ $labels.op }} is failing'
+          description: >-
+            {{ $labels.op }} has failed at {{ $value | humanize }}/s for 5 minutes. Limits fall
+            back to their onStoreError policy while Redis is unreachable or slow.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#limits-store-errors
+
+      - alert: GatewayTenantQuotaExhausted
+        # A tenant's daily token quota is used up: its requests get 429 quota_exceeded until the
+        # next UTC midnight. Expected behaviour, but worth a look (raise the quota or talk to them).
+        expr: sum by (tenant) (increase(gateway_rate_limited_total{job="genai-gateway",reason="quota"}[10m])) > 0
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: 'Tenant {{ $labels.tenant }} has exhausted its daily token quota'
+          description: >-
+            Requests from {{ $labels.tenant }} are rejected with 429 quota_exceeded until the next
+            UTC midnight.
+          runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#quota-exhaustion

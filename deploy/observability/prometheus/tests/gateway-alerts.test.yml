@@ -1,0 +1,250 @@
+# promtool test rules deploy/observability/prometheus/tests/*.test.yml
+rule_files:
+  - ../rules/gateway-alerts.yml
+evaluation_interval: 1m
+
+tests:
+  # Healthy fleet: steady traffic, no errors, circuits closed -> no alert at all.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="genai-gateway",instance="gw-1:9090"}'
+        values: '1x30'
+      - series: 'up{job="genai-gateway",instance="gw-2:9090"}'
+        values: '1x30'
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="200"}'
+        values: '0+600x30'
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="429"}'
+        values: '0+60x30'
+      - series: 'gateway_upstream_attempts_total{job="genai-gateway",instance="gw-1:9090",provider="openai",outcome="success"}'
+        values: '0+600x30'
+      - series: 'gateway_upstream_attempts_total{job="genai-gateway",instance="gw-1:9090",provider="openai",outcome="client"}'
+        values: '0+300x30'
+      - series: 'gateway_circuit_state{job="genai-gateway",instance="gw-1:9090",provider="openai",model="gpt-4o-mini"}'
+        values: '0x30'
+      - series: 'gateway_rate_limited_total{job="genai-gateway",instance="gw-1:9090",tenant="demo",reason="rate_limit"}'
+        values: '0+60x30'
+      - series: 'gateway_nodejs_eventloop_lag_p99_seconds{job="genai-gateway",instance="gw-1:9090"}'
+        values: '0.01x30'
+    alert_rule_test:
+      - { eval_time: 25m, alertname: GatewayAllTargetsDown }
+      - { eval_time: 25m, alertname: GatewayTargetDown }
+      - { eval_time: 25m, alertname: GatewayHighErrorRate }
+      - { eval_time: 25m, alertname: GatewayUpstreamFailures }
+      - { eval_time: 25m, alertname: GatewayCircuitOpen }
+      - { eval_time: 25m, alertname: GatewayTenantQuotaExhausted }
+      - { eval_time: 25m, alertname: GatewayEventLoopLag }
+
+  # One replica down: warning after 5m, no critical while the other one is up.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="genai-gateway",instance="gw-1:9090"}'
+        values: '1x20'
+      - series: 'up{job="genai-gateway",instance="gw-2:9090"}'
+        values: '1 1 0x18'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GatewayTargetDown
+      - eval_time: 8m
+        alertname: GatewayTargetDown
+        exp_alerts:
+          - exp_labels: { severity: warning, job: genai-gateway, instance: 'gw-2:9090' }
+            exp_annotations:
+              summary: 'genai-gateway replica gw-2:9090 is down'
+              description: 'Scrapes of gw-2:9090 have failed for 5 minutes.'
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#gateway-down
+      - eval_time: 8m
+        alertname: GatewayAllTargetsDown
+
+  # Every replica down -> critical after 2m.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="genai-gateway",instance="gw-1:9090"}'
+        values: '1 0x10'
+      - series: 'up{job="genai-gateway",instance="gw-2:9090"}'
+        values: '1 0x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GatewayAllTargetsDown
+      - eval_time: 4m
+        alertname: GatewayAllTargetsDown
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: No genai-gateway replica is up
+              description: Prometheus has not been able to scrape any genai-gateway replica for 2 minutes.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#gateway-down
+
+  # Target vanished from service discovery entirely -> absent() -> critical.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="something-else",instance="x:1"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GatewayAllTargetsDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: genai-gateway }
+            exp_annotations:
+              summary: No genai-gateway replica is up
+              description: Prometheus has not been able to scrape any genai-gateway replica for 2 minutes.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#gateway-down
+
+  # 10 % of /v1 requests fail with 5xx -> GatewayHighErrorRate after 5m window + 10m for.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="200"}'
+        values: '0+540x30'
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="502"}'
+        values: '0+60x30'
+      # Probe traffic must not dilute the ratio.
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/readyz",method="GET",status="200"}'
+        values: '0+100000x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GatewayHighErrorRate
+      - eval_time: 20m
+        alertname: GatewayHighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: 'genai-gateway 5xx ratio is 10%'
+              description: >-
+                More than 5 % of /v1 requests have failed with a 5xx status for 10 minutes. Check
+                gateway_chat_requests_total by outcome to see which error code dominates.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-error-rate
+
+  # 5xx ratio high but almost no traffic (one request a minute) -> no alert.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_http_requests_total{job="genai-gateway",instance="gw-1:9090",route="/v1/chat/completions",method="POST",status="502"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: GatewayHighErrorRate
+
+  # Slow first tokens: all observations land in the 8 s bucket -> p95 > 4 s.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",le="4.0"}'
+        values: '0x40'
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",le="8.0"}'
+        values: '0+60x40'
+      - series: 'gateway_chat_time_to_first_token_seconds_bucket{job="genai-gateway",instance="gw-1:9090",model="default",provider="openai",le="+Inf"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayHighTimeToFirstToken
+      - eval_time: 25m
+        alertname: GatewayHighTimeToFirstToken
+        exp_alerts:
+          - exp_labels: { severity: warning, model: default }
+            exp_annotations:
+              summary: 'p95 time to first token for default is 7.8s'
+              description: >-
+                Streaming clients of model alias default wait more than 4 s for the first
+                token (p95, 15 minutes). Usually the upstream provider; also check retries and the
+                event loop lag.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-latency
+
+  - interval: 1m
+    input_series:
+      - series: 'gateway_nodejs_eventloop_lag_p99_seconds{job="genai-gateway",instance="gw-1:9090"}'
+        values: '0.5x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayEventLoopLag
+        exp_alerts:
+          - exp_labels: { severity: warning, job: genai-gateway, instance: 'gw-1:9090' }
+            exp_annotations:
+              summary: 'Event loop lag p99 on gw-1:9090 is 500ms'
+              description: >-
+                The Node.js event loop on gw-1:9090 has had a p99 lag above 200 ms for
+                10 minutes: the replica is CPU-starved or doing synchronous work.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#high-latency
+
+  # Circuit open on one replica, closed on the other; a failing half-open probe (1) in between
+  # must not reset the alert.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_circuit_state{job="genai-gateway",instance="gw-1:9090",provider="anthropic",model="claude-x"}'
+        values: '0 2 2 1 2 2 2 2 2 2 2'
+      - series: 'gateway_circuit_state{job="genai-gateway",instance="gw-2:9090",provider="anthropic",model="claude-x"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GatewayCircuitOpen
+      - eval_time: 7m
+        alertname: GatewayCircuitOpen
+        exp_alerts:
+          - exp_labels: { severity: warning, provider: anthropic, model: claude-x }
+            exp_annotations:
+              summary: 'Circuit for anthropic/claude-x has been open for 5 minutes'
+              description: >-
+                Requests skip this target and fall back to the next one of their model alias (or fail
+                with upstream_unavailable if there is none).
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#circuit-open
+
+  # 25 % of real calls to one provider fail (timeouts); client errors and circuit_open skips do
+  # not count. The healthy provider stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_upstream_attempts_total{job="genai-gateway",instance="gw-1:9090",provider="openai",outcome="success"}'
+        values: '0+300x30'
+      - series: 'gateway_upstream_attempts_total{job="genai-gateway",instance="gw-1:9090",provider="openai",outcome="timeout"}'
+        values: '0+100x30'
+      - series: 'gateway_upstream_attempts_total{job="genai-gateway",instance="gw-1:9090",provider="openai",outcome="circuit_open"}'
+        values: '0+5000x30'
+      - series: 'gateway_upstream_attempts_total{job="genai-gateway",instance="gw-1:9090",provider="anthropic",outcome="success"}'
+        values: '0+300x30'
+      - series: 'gateway_upstream_attempts_total{job="genai-gateway",instance="gw-1:9090",provider="anthropic",outcome="client"}'
+        values: '0+300x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayUpstreamFailures
+        exp_alerts:
+          - exp_labels: { severity: warning, provider: openai }
+            exp_annotations:
+              summary: '25% of calls to openai fail'
+              description: >-
+                More than 20 % of upstream attempts to openai have failed for
+                10 minutes. Retries and fallback may still hide it from clients; see
+                gateway_upstream_attempts_total by outcome for the failure kind.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#upstream-failures
+
+  # Redis unreachable: connection and rate_limit errors keep coming.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_limits_store_errors_total{job="genai-gateway",instance="gw-1:9090",op="rate_limit"}'
+        values: '0x5 0+60x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GatewayLimitsStoreErrors
+      - eval_time: 15m
+        alertname: GatewayLimitsStoreErrors
+        exp_alerts:
+          - exp_labels: { severity: warning, op: rate_limit }
+            exp_annotations:
+              summary: 'Limit store (Redis) operation rate_limit is failing'
+              description: >-
+                rate_limit has failed at 1/s for 5 minutes. Limits fall
+                back to their onStoreError policy while Redis is unreachable or slow.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#limits-store-errors
+
+  # A tenant keeps hitting its daily token quota; rate-limit rejections alone do not alert.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_rate_limited_total{job="genai-gateway",instance="gw-1:9090",tenant="acme",reason="quota"}'
+        values: '0+5x20'
+      - series: 'gateway_rate_limited_total{job="genai-gateway",instance="gw-1:9090",tenant="demo",reason="rate_limit"}'
+        values: '0+50x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GatewayTenantQuotaExhausted
+        exp_alerts:
+          - exp_labels: { severity: info, tenant: acme }
+            exp_annotations:
+              summary: 'Tenant acme has exhausted its daily token quota'
+              description: >-
+                Requests from acme are rejected with 429 quota_exceeded until the next
+                UTC midnight.
+              runbook_url: https://github.com/HossamSanad/genai-gateway/blob/main/docs/runbook.md#quota-exhaustion
