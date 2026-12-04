@@ -48,7 +48,8 @@ genai-gateway/
 │   │   │   ├── providers/       Provider interface, mock, openai-compatible, anthropic, SSE,
 │   │   │   │                    token estimate, registry
 │   │   │   ├── routing/         model alias resolution, retry, circuit breaker, fallback
-│   │   │   ├── pipeline/        PipelineModule interface, templating, masking, content filter
+│   │   │   ├── pipeline/        PipelineModule interface, templating, masking, content filter,
+│   │   │   │                    lexical JSON helpers for tool arguments
 │   │   │   ├── auth/            API-key authentication, tenant resolution
 │   │   │   ├── limits/          rate limiter and token quota: in-memory, Redis, failure policy
 │   │   │   ├── observability/   logger, metrics, tracing (no-op and OpenTelemetry)
@@ -57,8 +58,8 @@ genai-gateway/
 │   └── sdk/                     @genai-gateway/sdk: typed, zero-dependency TypeScript client
 │       ├── src/                 client, retries, SSE stream reader, error types
 │       └── test/                unit, type and contract tests (the latter against the real gateway)
-├── examples/                    quickstart and resilience scripts (SDK), a SAP CAP service,
-│                                smoke.mjs runs the first two against a built gateway
+├── examples/                    quickstart, resilience and tool-calling scripts (SDK), a SAP CAP
+│                                service; smoke.mjs runs the three scripts against a built gateway
 ├── bench/                       benchmark harness (separate npm package): scenarios, fake
 │                                upstream, reproductions of fixed defects, recorded results
 ├── deploy/                      compose stack, Kubernetes manifests, Prometheus rules and tests,
@@ -100,16 +101,41 @@ OpenAI-compatible request, validated strictly (unknown top-level keys are reject
 ```jsonc
 {
   "model": "default",                 // a model alias from config, never a raw provider model
-  "messages": [{ "role": "system" | "user" | "assistant", "content": "..." }],
+  "messages": [
+    { "role": "system" | "user", "content": "..." },
+    { "role": "assistant", "content": "..." | null,         // null or absent only with tool_calls
+      "tool_calls": [{ "id": "call_1", "type": "function",
+                       "function": { "name": "lookup_order", "arguments": "{\"email\":\"...\"}" } }] },
+    { "role": "tool", "tool_call_id": "call_1", "content": "..." }
+  ],
   "temperature": 0.2,                 // optional, 0..2
   "max_tokens": 512,                  // optional
   "stream": false,                    // optional
+  "tools": [{ "type": "function",     // optional, 1..128
+              "function": { "name": "lookup_order", "description": "...",
+                            "parameters": { "type": "object", ... }, "strict": false } }],
+  "tool_choice": "auto" | "none" | "required" | { "type": "function", "function": { "name": "..." } },
+  "parallel_tool_calls": true,        // optional; tool_choice and this require tools
   "template": {                       // optional gateway extension; mutually exclusive with messages
     "id": "summarize",
     "variables": { "text": "..." }
   }
 }
 ```
+
+Tool calling follows OpenAI ([ADR 0018](adr/0018-tool-calling.md)). Validation, each failure a
+`400 validation_failed` whose message names the field and never echoes the value:
+
+- Tool names match `^[a-zA-Z0-9_-]{1,64}$` and are unique; at most 128 tools (OpenAI's limit);
+  `parameters` is a JSON object whose `type`, if present, is `object`.
+- `tool_choice` and `parallel_tool_calls` require `tools`; a named `tool_choice` must name one of
+  them.
+- An assistant message has `content`, `tool_calls` (non-empty) or both; call ids are unique
+  within the message; each call's `arguments` is a JSON object encoded as a string.
+- Each `tool` message answers, once, a call of the assistant message right before it (other
+  `tool` messages may come between), and every call is answered before the next non-`tool`
+  message or the end of the conversation.
+- `template` requests may carry `tools`.
 
 Non-streaming response (`200`), OpenAI shape:
 
@@ -126,10 +152,20 @@ Non-streaming response (`200`), OpenAI shape:
 }
 ```
 
+When the model calls tools, `message.tool_calls` lists them
+(`{ "id", "type": "function", "function": { "name", "arguments" } }`, arguments as JSON text the
+model wrote), `content` is `null` unless the model also wrote text, and `finish_reason` is
+`tool_calls`.
+
 Streaming response (`stream: true`): `text/event-stream`, each event `data: <chat.completion.chunk JSON>\n\n`,
 the final chunk carries `finish_reason` and `usage`, then `data: [DONE]\n\n`. When the output
 content filter ends the stream, `finish_reason` is `content_filter` and `usage` is what the tenant
-is charged (see "What is charged").
+is charged (see "What is charged"). Tool calls stream as OpenAI's fragments in
+`delta.tool_calls`: `{ "index", "id", "type": "function", "function": { "name", "arguments": "" } }`
+first, then `{ "index", "function": { "arguments": "<piece>" } }`; the pieces of one index
+concatenate to the call's arguments. A call is complete only when the stream finishes with
+`tool_calls`: under `length` or `content_filter` the last call may be cut off and must not be
+executed.
 If the stream fails after it has started, the last event is `data: <error envelope JSON>\n\n` (see
 Errors) and no `[DONE]` follows. If the client disconnects, the upstream request is aborted; the
 request is recorded with status `499` in logs and metrics.
@@ -243,31 +279,53 @@ translate these to and from their upstream wire format. Nothing outside `provide
 upstream wire format.
 
 ```ts
-type Role = 'system' | 'user' | 'assistant';
-interface ChatMessage {
-  role: Role;
-  content: string;
+interface ToolDefinition {
+  name: string;
+  description?: string;
+  parameters?: Record<string, unknown>; // JSON Schema
+  strict?: boolean;
 }
+type ToolChoice = 'auto' | 'none' | 'required' | { name: string };
+interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string; // JSON text as generated, not necessarily valid
+}
+type ChatMessage =
+  | { role: 'system' | 'user'; content: string }
+  | { role: 'assistant'; content: string; toolCalls?: readonly ToolCall[] } // '' = no text
+  | { role: 'tool'; toolCallId: string; content: string };
 interface ChatRequest {
   model: string; // upstream model id once routed
   messages: ChatMessage[];
   temperature?: number;
   maxTokens?: number;
+  tools?: readonly ToolDefinition[];
+  toolChoice?: ToolChoice;
+  parallelToolCalls?: boolean;
 }
 interface Usage {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
 }
-type FinishReason = 'stop' | 'length' | 'content_filter';
+type FinishReason = 'stop' | 'length' | 'content_filter' | 'tool_calls';
 interface ChatResponse {
   content: string;
+  toolCalls?: readonly ToolCall[]; // absent or non-empty
   finishReason: FinishReason;
   usage: Usage;
 }
 type ChatChunk =
-  { type: 'delta'; content: string } | { type: 'done'; finishReason: FinishReason; usage: Usage };
+  | { type: 'delta'; content: string }
+  | { type: 'tool_call_delta'; index: number; id?: string; name?: string; argumentsDelta: string }
+  | { type: 'done'; finishReason: FinishReason; usage: Usage };
 ```
+
+Tool-call deltas: `index` numbers calls from 0 in the order of their first fragment, which
+carries `id` and `name`; the `argumentsDelta` of one index concatenate to its arguments. Text and
+the fragments of different calls may interleave; adapters guarantee that two calls never share an
+index.
 
 ## Providers (`src/providers`)
 
@@ -284,24 +342,56 @@ interface CallContext {
 ```
 
 - `mock` — deterministic, no network. Echo-style output derived from the input, configurable
-  latency, and failure injection (`failRate`, `failWith`) so resilience paths are testable and
-  demoable. Token usage is estimated with a simple deterministic tokeniser.
+  latency, and failure injection (`failRate`, `failWith`, `streamFailAfterChunks`) so resilience
+  paths are testable and demoable. Token usage is estimated with a simple deterministic
+  tokeniser. Tool calling, so tests, examples and CI need no model: when the last message is a
+  tool result, it answers in text quoting the trailing results; otherwise, with `tools` and a
+  `tool_choice` other than `none`, it calls each tool named by a `call:<name>` marker in the last
+  user message (`required` without a marker calls the first tool; a named `tool_choice` calls
+  only that tool; `parallelToolCalls: false` keeps the first call). Arguments follow the tool's
+  schema: a `name=value` pair in the prompt (value up to whitespace, or a quoted JSON string)
+  converted to the property's `type`, else for required properties (all, when the schema lists
+  none) the first `enum` value or `""`, `0`, `false`, `[]`, `{}`, `null` by type. Call ids are
+  derived from a hash of the conversation. Streams send each call's id and name first, then its
+  arguments in 7-character fragments; `maxTokens` cuts text answers only.
 - `openai-compatible` — `POST {baseUrl}/chat/completions`, `Authorization: Bearer` only when a key
   is configured. Covers OpenAI, Ollama, vLLM, LM Studio and other compatible servers. Streams
   request `stream_options.include_usage`; a stream must end with `data: [DONE]`, and an `error`
   object inside the stream is a `server` failure. When the upstream omits `usage` (some Ollama and
   vLLM builds) it is estimated with the mock's deterministic tokeniser, so quotas still apply.
-  For streams the estimate is kept as a running count (`TokenCounter`), equal to the estimate of
-  the concatenated text, so no adapter holds the streamed text.
+  For streams the estimate is kept as a running count (`CompletionCounter`: one `TokenCounter`
+  for the text and one per tool call), equal to the estimate of the assembled response, so no
+  adapter holds the streamed text. Tools, `tool_choice`, `parallel_tool_calls`, calls in history
+  (`content: null` when there is no text) and tool results are sent as they are. Response calls:
+  arguments sent as an object are serialised, a missing id is generated, a call without a name
+  is `server`; the finish reason is `tool_calls` whenever calls were made (some Ollama versions
+  report `stop`). Streamed `delta.tool_calls` fragments are re-indexed (`ToolCallIndexer`): a
+  fragment continues a call when its `index` is known and it carries no other id, or, without
+  `index`, when it carries neither id nor name, or the latest call's id; anything else starts a
+  new call under a new index, so whole calls sent in one fragment without `index` (some Ollama
+  versions) or an `index` reused for another call never merge two calls. Malformed argument JSON
+  is passed through unchanged.
 - `anthropic` — `POST {baseUrl}/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`.
   Lifts system messages into the top-level `system` field and merges consecutive same-role turns;
   `max_tokens` is mandatory upstream, so the client's value is sent or else the provider's
   `defaultMaxTokens` (config, default 4096); `temperature` is clamped to Anthropic's 0..1.
-  Streams are read by event type (`message_start`,
-  `content_block_delta` text deltas, `message_delta`, `message_stop`; `ping`, non-text deltas and
-  unknown events are skipped); prompt tokens are `input_tokens` plus cache-write and cache-read
-  tokens from `message_start`, completion tokens the cumulative `output_tokens` from
-  `message_delta`. An `error` event mid-stream maps by its type (`overloaded_error`/`api_error` →
+  Tools become `{ name, description, input_schema }` (an empty object schema when `parameters`
+  is absent; `strict` is not sent); `tool_choice` `auto`/`required`/a function/`none` becomes
+  `auto`/`any`/`{ type: tool, name }`/`{ type: none }`, and `parallel_tool_calls: false` adds
+  `disable_parallel_tool_use: true`. Calls in history become `tool_use` blocks (arguments parsed
+  into `input`; arguments that are not a JSON object fail with `validation_failed` before any
+  call, which the edge already guarantees), tool results `tool_result` blocks in a user turn,
+  consecutive results and the user text after them merged into one turn so roles alternate.
+  `tool_use` blocks in a response become calls with `input` re-serialised, `stop_reason:
+tool_use` the finish reason `tool_calls`.
+  Streams are read by event type (`message_start`, `content_block_start`, `content_block_delta`,
+  `content_block_stop`, `message_delta`, `message_stop`; `ping`, thinking and other non-text,
+  non-tool blocks and unknown events are skipped). A `tool_use` block start gives a call's id and
+  name, its `input_json_delta` fragments the arguments, and a block that streamed no input is
+  closed with `{}`; the call index counts tool blocks only, independent of Anthropic's block
+  index, and an input delta for an unknown block is a `server` failure. Prompt tokens are
+  `input_tokens` plus cache-write and cache-read tokens from `message_start`, completion tokens
+  the cumulative `output_tokens` from `message_delta`. An `error` event mid-stream maps by its type (`overloaded_error`/`api_error` →
   `server`, `rate_limit_error` → `rate_limited`, `timeout_error` → `timeout`, `authentication_error`/`permission_error` →
   `auth`, `not_found_error` → `not_found`, other request errors → `client`). A stream must end
   with `message_stop`.
@@ -442,6 +532,24 @@ enabled per tenant through the tenant's `pipeline` switch of the same name (`mas
     `<` only at position 0, so no placeholder can straddle the cut; the hold-back is minimal and
     shorter than the longest placeholder. Text that only looked like a placeholder start is
     emitted unchanged and in order; the remainder is flushed before `done`.
+  - _Tool traffic in_ ([ADR 0018](adr/0018-tool-calling.md)). Tool results and the arguments of
+    earlier calls are masked as JSON when they parse (`maskJson`, `pipeline/json-text.ts`):
+    string literals are decoded and masked, so a JSON escape cannot hide a value; keys are masked
+    like values (only a key that is itself PII changes, such as a map keyed by e-mail address);
+    integer literals are masked too, so a card number written as a number becomes a string
+    holding the placeholder. Rewriting is token by token: untouched bytes, formatting and
+    integers beyond 2^53 stay exactly as sent. Text that is not JSON is masked as plain text.
+    Tool definitions, tool names and call ids are not masked. The token must not occur in any
+    text the model reads, including the decoded form of JSON and the tool definitions.
+  - _Tool traffic out._ Generated arguments are restored in JSON mode: a placeholder written
+    with `<` and `>` or with the JSON Unicode escapes for them (lower or upper case hex, as Go's
+    `encoding/json` writes by default) is replaced by the value JSON-string-escaped, so the
+    arguments stay valid JSON that decodes to the original value, quotes, backslashes, control
+    and non-BMP characters included. Streams keep one hold-back for the text and one per tool
+    call, each over that channel's own placeholder forms; fragments of one call keep their order,
+    a call's first fragment (id and name) is passed on at once, and all hold-backs are flushed
+    before `done`, text first, then calls by index. A well-formed call ends in `}`, which is no
+    placeholder prefix, so its hold-back is already empty when the next call starts.
 - **Content filter** — ordered rules `{ id, pattern, flags?, action: 'block' | 'flag', applyTo: 'input' | 'output' | 'both' }`,
   compiled once at startup. `pattern` is a JavaScript regular expression source and `flags` a
   subset of `imsu` (JavaScript has no inline `(?i)` syntax). Each message is evaluated on its own.
@@ -461,6 +569,18 @@ enabled per tenant through the tenant's `pipeline` switch of the same name (`mas
     lookahead) are evaluated against the text received so far and can fire earlier than on the
     complete text. A `flag` rule is counted at most once per stream. Both sizes are constructor
     options of `ContentFilterModule`; larger hold-backs delay every token by that many characters.
+  - _Tool traffic._ Input rules also see tool results and the arguments of earlier calls, and
+    the tool definitions (name, description, parameter schema), which the model reads like a
+    prompt; output rules see generated arguments as well as text. JSON (results, arguments,
+    schemas) is evaluated in its decoded view: the text with string escapes replaced by the
+    characters they denote (`JsonUnescaper`, lexical, so it also works on a stream prefix), so
+    an escape cannot hide a match and a rule can still match across a key and its value. In
+    streams each call has its own window and hold-back, in characters as received; a block in
+    arguments ends the stream as for text: held text is delivered, the call's held fragments are
+    dropped, and the final chunk has `finish_reason: content_filter`, so the client holds a
+    truncated call under a finish reason that says not to run it. When a new call starts, the
+    earlier calls' held fragments are released. A flag rule counts once per stream across text
+    and calls.
   - _Usage of blocked output._ The provider generated (and bills) the blocked text, so the tenant
     is charged for it (see "What is charged"). A blocked non-streaming response is charged the
     provider's reported usage. A blocked stream is abandoned before the provider's final usage
@@ -519,7 +639,11 @@ request to the counter; when the request ends, the estimate is replaced by actua
 (`settle`).
 
 - Estimate: prompt tokens of the request (templates expanded from config) plus `max_tokens`, or
-  `limits.quotaReserveCompletionTokens` (default 1024) when the client sets none.
+  `limits.quotaReserveCompletionTokens` (default 1024) when the client sets none. Prompt tokens
+  (`estimatePromptTokens`) are each message's content plus one for its role, the ids, names and
+  arguments of earlier tool calls, the call id each tool result answers, and the tool
+  definitions (name, description, serialised schema, plus one per tool). Completion tokens
+  (`estimateCompletionTokens`) are the text plus each call's name and arguments.
 - Overshoot bound: concurrent requests see each other's reservations, so once the counter reaches
   the limit nobody else is admitted. If every estimate is at least the request's actual usage, the
   day's total stays below `tokensPerDay` plus the size of the last admitted request, whatever the
@@ -540,8 +664,9 @@ request to the counter; when the request ends, the estimate is replaced by actua
 **What is charged.** The provider's reported usage, also when the output filter then blocks the
 response. When it never arrives (the client disconnects mid-stream, the stream fails after content
 was received, or the output filter cuts the stream short), the charge is the estimated prompt
-tokens plus the estimated tokens of all content the upstream has sent so far (measured before the
-pipeline, so text held back or blocked by the filter counts), and the access log says
+tokens plus the estimated tokens of all content the upstream has sent so far, text and tool-call
+fragments alike (measured before the pipeline, so text held back or blocked by the filter counts,
+and masked arguments count as the placeholders the provider wrote), and the access log says
 `usageEstimated: true`. Without this, disconnecting just before the final chunk, or provoking an
 output-filter block, would make a stream free. A client that disconnects before a non-streamed
 reply is charged the prompt. A request rejected before the upstream call (validation, limits,
@@ -606,10 +731,12 @@ duplicate (under `npm start`, a terminal's Ctrl-C reaches the gateway twice). `i
 ## Observability (`src/observability`)
 
 - **Logs** — pino JSON, one access-log line per request with `requestId`, `traceId` (when tracing
-  is on), `tenantId`, `model`, `provider`, `status`, `errorCode`, `durationMs`, token counts and
-  `usageEstimated`. For a client that disconnects, the line is written once the request's usage
-  has been accounted (bounded wait), so it carries the charged tokens. Message content is never
-  logged; the `authorization` header and any `apiKey` field are redacted at the logger level.
+  is on), `tenantId`, `model`, `provider`, `status`, `errorCode`, `durationMs`, token counts,
+  `usageEstimated` and `toolCalls` (the number of calls the upstream generated). For a client
+  that disconnects, the line is written once the request's usage has been accounted (bounded
+  wait), so it carries the charged tokens. Message content is never logged, and neither are tool
+  names, descriptions, arguments or results; the `authorization` header and any `apiKey` field
+  are redacted at the logger level.
 - **Metrics** (prefix `gateway_`):
   - `http_requests_total{route,method,status}`
   - `http_request_duration_seconds{route}` histogram
@@ -620,6 +747,9 @@ duplicate (under `npm start`, a terminal's Ctrl-C reaches the gateway twice). `i
     hold-back included); `stage="upstream"` when the provider's first chunk arrives
   - `chat_active_streams` gauge
   - `tokens_total{tenant,model,provider,type}`
+  - `tool_calls_total{model,provider}`: tool calls the upstream generated, counted before the
+    output pipeline like tokens (a stream cut by the filter still counts its calls). Never
+    labelled with the tool name: it is client data and unbounded
   - `upstream_attempts_total{provider,outcome}`
   - `circuit_state{provider,model}` gauge (0 closed, 1 half-open, 2 open)
   - `rate_limited_total{tenant,reason}`
@@ -633,13 +763,16 @@ duplicate (under `npm start`, a terminal's Ctrl-C reaches the gateway twice). `i
 - **Known series start at 0.** At startup every counter series whose labels come from config or
   code is created with value 0 (`knownSeries` in `container.ts`): HTTP requests per API route and
   status, upstream attempts per provider and outcome, `circuit_state` per target, rate-limit
-  refusals per tenant and reason, content-filter rules per stage, PII entities, and limit-store
-  operations with Redis. `rate()` and `increase()` then see the first event.
+  refusals per tenant and reason, content-filter rules per stage, PII entities, tool calls per
+  configured (alias, provider) pair, and limit-store operations with Redis. `rate()` and
+  `increase()` then see the first event.
   `chat_requests_total` is excluded because its label product is too large.
 - **Label cardinality** — every label value comes from a bounded set: `route` is the route template
   or `unmatched`, never the raw URL; `method` is a common method or `_OTHER`; `model` is a
   configured alias and is set only once the alias is authorised (unknown or forbidden names are
-  reported as `none`); `tenant` exists only for authenticated tenants; `provider`, `rule` and
+  reported as `none`; every configured alias appears at 0 in `tool_calls_total`, and
+  `circuit_state` labels upstream model ids from config); `tenant` exists only for authenticated
+  tenants; `provider`, `rule` and
   `entity` come from config or code; `outcome` is `success`, an error code or
   `client_disconnected` (`chat_requests_total`), or an `UpstreamError` kind or `circuit_open`
   (`upstream_attempts_total`); `stage` is `client` or `upstream`.
@@ -658,12 +791,14 @@ duplicate (under `npm start`, a terminal's Ctrl-C reaches the gateway twice). `i
     `tenant.id`, `gateway.request_id`, and for chat requests `gen_ai.operation.name` (`chat`),
     `gen_ai.request.model` (the alias), `gen_ai.response.model` (the upstream model),
     `gen_ai.provider.name`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`,
-    `gen_ai.response.finish_reasons` and `gateway.usage.estimated`.
+    `gen_ai.response.finish_reasons` (`tool_calls` included), `gateway.usage.estimated` and
+    `gateway.response.tool_calls` (the number of generated calls).
   - Errors set the span status to `ERROR` with the stable error code as status message and as
     `error.type`; error messages, stacks and upstream bodies are never recorded. On the root span
     only 5xx outcomes fail the span (including a stream that failed after it started); 4xx
     outcomes record `error.type` only, as in the OpenTelemetry HTTP server conventions.
-  - No prompt or completion content is attached to any span.
+  - No prompt or completion content is attached to any span, nor tool names, arguments or
+    results: tool names are client data, like content.
   - W3C trace context ([ADR 0016](adr/0016-trace-context-trust.md)): with
     `tracing.trustIncomingContext: false` (default) the root span starts a new trace and, when
     the request carries a valid `traceparent`, links to that span and records its trace id as
@@ -793,9 +928,12 @@ restart (in Kubernetes the hashed ConfigMap name rolls the pods).
   `strict-transport-security: max-age=31536000` (honoured only over HTTPS, i.e. behind the
   TLS-terminating proxy) and `cross-origin-resource-policy: same-origin`. No `server` or
   `x-powered-by` header.
-- No prompt or completion content in logs, metrics or traces. Metric label values are bounded (see
-  Observability), so request input cannot create time series; `GIT_COMMIT` becomes a label only if
-  it looks like a commit hash.
+- No prompt or completion content in logs, metrics or traces, and no tool names, definitions,
+  arguments or results. Metric label values are bounded (see Observability), so request input
+  cannot create time series; `GIT_COMMIT` becomes a label only if it looks like a commit hash.
+- The gateway never executes tools; it carries calls to the client and results back to the
+  model, masking and filtering both. Tool results are untrusted model input (see
+  [security.md](security.md)).
 - Callers cannot opt out of tracing through `traceparent`: every request is sampled. By default
   they cannot choose the trace id either, and their `tracestate` never reaches a provider.
 - Content-filter patterns are operator-supplied; they are compiled at startup and input length is
@@ -814,7 +952,14 @@ restart (in Kubernetes the hashed ConfigMap name rolls the pods).
 - Property tests (fast-check) where an invariant must hold for every input: SSE parsing under
   arbitrary chunking, masking round trips and streamed unmasking, content-filter windows, backoff
   bounds, circuit-breaker state, and the incremental token count equalling the estimate of the
-  concatenated text however it is split.
+  concatenated text however it is split. For tool calling: streamed unmasking of text and several
+  calls under any chunking and any interleaving equals the non-streamed result, and restored
+  arguments are valid JSON equal to the original values (quotes, backslashes, control and astral
+  characters included); the decoded JSON view is independent of chunking; the Anthropic
+  translation of any valid history alternates roles, keeps ids, names and argument objects, and
+  places each result right after its call (checked again through a fake upstream that echoes the
+  calls back); and the completion count over interleaved text and argument fragments equals the
+  estimate of the assembled response.
 - Limit-store tests run against a real Redis: `REDIS_URL` if set, otherwise a `redis-server` from
   `PATH` spawned for the run (and killed after it); without either they are skipped and the suite
   name says why. These tests use real time where Redis does (`TIME`, key expiry).

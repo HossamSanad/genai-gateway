@@ -17,6 +17,12 @@ and a benchmark harness whose findings drove the last round of fixes.
 - **API**: `POST /v1/chat/completions` (OpenAI request and response shape, streaming over SSE)
   and `GET /v1/models`, plus a gateway extension for server-side prompt templates. One error
   envelope with 16 stable codes, a request id on every response.
+- **Tool calling**: OpenAI's `tools`, `tool_choice`, `parallel_tool_calls`, `tool_calls` and
+  `tool` messages, streamed as OpenAI's fragments, translated to Anthropic's `tool_use` and
+  `tool_result` blocks, validated as OpenAI does (every call answered, arguments a JSON object).
+  PII in tool results and arguments is masked before the provider and restored, JSON-escaped, in
+  the arguments the client executes; the content filter reads arguments with JSON escapes
+  decoded. The gateway executes no tool.
 - **Providers**: `openai-compatible` (OpenAI, Ollama, vLLM, LM Studio), `anthropic` (Messages
   API, translated both ways) and a deterministic `mock` with failure injection. Adapters are
   hand-written over `fetch`; no provider SDKs.
@@ -130,7 +136,7 @@ This is a deterministic mock response from mock-1. You said: Stream this { promp
 
 Three attempts on the failing target (one try, two retries), then the fallback. Ctrl-C in the
 first terminal drains and exits. Next steps: `node examples/resilience/index.mjs` for typed
-errors and rate limits, or the [compose stack](deploy/README.md#local-stack-docker-compose) for
+errors and rate limits, `node examples/tool-calling/index.mjs` for a tool-calling loop, or the [compose stack](deploy/README.md#local-stack-docker-compose) for
 two replicas with Redis, Prometheus, Grafana and Jaeger.
 
 ## How a request flows
@@ -221,15 +227,18 @@ sign them keylessly with cosign and attach SLSA provenance and an SPDX SBOM. Act
 by commit SHA, and third-party images by digest.
 
 **SDK.** [packages/sdk](packages/sdk/README.md): a typed, zero-dependency client with streaming
-as an async iterable, typed error codes, retries that honour `retry-after`, timeouts and
-cancellation. Its contract tests drive the real gateway.
+as an async iterable, typed tool calls (`collect()` assembles streamed calls,
+`parseToolArguments` never throws), typed error codes, retries that honour `retry-after`,
+timeouts and cancellation. Its contract tests drive the real gateway.
 
-**Examples.** [quickstart](examples/quickstart/README.md) and
-[resilience](examples/resilience/README.md) (both run in CI), and a
+**Examples.** [quickstart](examples/quickstart/README.md),
+[resilience](examples/resilience/README.md) and [tool calling](examples/tool-calling/README.md),
+a minimal agent loop whose tool receives the real e-mail address while the provider only sees a
+placeholder (all three run in CI), and a
 [SAP CAP service](examples/cap-service/README.md) that exposes an OData action implemented
 through the gateway.
 
-**Design decisions.** Seventeen [architecture decision records](docs/adr/README.md), each with
+**Design decisions.** Eighteen [architecture decision records](docs/adr/README.md), each with
 the costs of the choice and the alternatives rejected.
 
 ## Limitations and roadmap
@@ -238,8 +247,13 @@ the costs of the choice and the alternatives rejected.
   fake upstreams that replay the documented request, response and stream formats, including
   malformed streams, mid-stream disconnects and error statuses; the first contact with a real
   provider account is still to come.
-- **Text chat only.** No tool calls, images, embeddings or other endpoints; tool-call and
-  thinking deltas from providers are dropped.
+- **Chat with text and function tools only.** No images or other content parts, embeddings or
+  other endpoints; thinking blocks from providers are dropped. Tool calling covers client-side
+  function tools: no Anthropic server tools (web search, code execution), no legacy
+  `functions`/`function_call` fields, and `strict` is not applied on Anthropic
+  ([ADR 0018](docs/adr/0018-tool-calling.md) lists what is left out and why). Tool calling has
+  been run against fake upstreams in the recorded OpenAI, Ollama and Anthropic formats, not yet
+  against a live model.
 - **Rule-based safety.** PII detection covers four entity types with regular expressions and
   checksums; the content filter is operator regexes with no complexity check. A model-based
   classifier would sit behind the same pipeline interface.
@@ -254,7 +268,7 @@ the costs of the choice and the alternatives rejected.
 - **Measured on one machine over loopback.** Network, TLS and real provider latency are not in
   the numbers; see the benchmark's [limitations](docs/performance.md#limitations-of-loopback-benchmarking).
 
-Next: running the adapters against provider sandboxes in CI, tool-call passthrough, and Redis
+Next: running the adapters against provider sandboxes in CI, including tool calling, and Redis
 Sentinel support.
 
 ## Project layout
@@ -262,7 +276,7 @@ Sentinel support.
 ```
 packages/gateway   the service (@genai-gateway/server): src/ and unit + integration tests
 packages/sdk       the TypeScript client (@genai-gateway/sdk)
-examples/          quickstart, resilience, SAP CAP service
+examples/          quickstart, resilience, tool calling, SAP CAP service
 bench/             benchmark harness, reproductions of fixed defects, recorded results
 deploy/            Dockerfile helpers, compose stack, Kubernetes, Prometheus rules, Grafana
 docs/              architecture, ADRs, runbook, security, performance

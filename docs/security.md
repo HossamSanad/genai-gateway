@@ -6,17 +6,18 @@ code does, where, and what risk remains. File references are relative to
 
 ## Assets
 
-| Asset                           | Where it lives                                                            |
-| ------------------------------- | ------------------------------------------------------------------------- |
-| Tenant API keys                 | Held by clients; the gateway stores only SHA-256 digests (config)         |
-| Upstream provider keys          | Process environment (`providers[].apiKeyEnv`), sent only to that provider |
-| Redis URL (may hold a password) | Process environment (`limits.redis.urlEnv`)                               |
-| Prompt and completion content   | In memory for the duration of a request; sent to the configured provider  |
-| PII inside prompts              | As above; replaced by placeholders before the provider when masking is on |
-| Tenant budgets (money)          | Rate-limit buckets and daily token counters (memory or Redis)             |
-| Availability                    | The gateway process, its upstreams, Redis                                 |
-| Telemetry                       | Logs (stdout), `/metrics`, OTLP traces                                    |
-| Configuration                   | YAML file plus environment                                                |
+| Asset                            | Where it lives                                                            |
+| -------------------------------- | ------------------------------------------------------------------------- |
+| Tenant API keys                  | Held by clients; the gateway stores only SHA-256 digests (config)         |
+| Upstream provider keys           | Process environment (`providers[].apiKeyEnv`), sent only to that provider |
+| Redis URL (may hold a password)  | Process environment (`limits.redis.urlEnv`)                               |
+| Prompt and completion content    | In memory for the duration of a request; sent to the configured provider  |
+| PII inside prompts               | As above; replaced by placeholders before the provider when masking is on |
+| Tool definitions, calls, results | As prompt content; the gateway executes no tool, the client does          |
+| Tenant budgets (money)           | Rate-limit buckets and daily token counters (memory or Redis)             |
+| Availability                     | The gateway process, its upstreams, Redis                                 |
+| Telemetry                        | Logs (stdout), `/metrics`, OTLP traces                                    |
+| Configuration                    | YAML file plus environment                                                |
 
 ## Trust boundaries
 
@@ -110,6 +111,55 @@ Residual risk:
   does not detect PII in output.
 - Streamed output: a blocked match longer than `holdBackChars + 1` (default 33) characters can be
   partly delivered before the block; one longer than `scanWindowChars` (1024) can be missed.
+
+### Tool calls: a data-leak and injection surface
+
+The gateway never executes a tool. It carries the model's calls to the client and the client's
+results back to the model ([0018](adr/0018-tool-calling.md)). Both directions carry data.
+
+What the code does:
+
+- Tool results and the arguments of earlier calls are masked before the provider, as JSON when
+  they parse: decoded string values, keys and integers, so an escape such as a JSON Unicode
+  escape for `@` cannot hide an address and a card number written as a number is caught
+  (`pipeline/masking.ts`, `maskJson`; `pipeline/json-text.ts`).
+- Generated arguments are restored JSON-escaped, so a restored value cannot break out of its
+  string literal and change the structure of the arguments the client executes, whatever
+  characters it contains (`MaskingSession.unmask` in JSON mode). Only this request's
+  placeholders are restored, so a model cannot make the gateway insert a value the user did not
+  send in this request.
+- Input rules see tool results, earlier arguments and the tool definitions (the model reads all
+  of them), output rules see generated arguments, all in their decoded JSON view so escapes
+  cannot hide a match (`pipeline/content-filter.ts`). A block in streamed arguments ends the
+  stream with `finish_reason: content_filter`; the SDK documents that calls run only on
+  `tool_calls`.
+- History is validated before any upstream call: arguments must be a JSON object, every call
+  answered once, by the turn right after it (`routes/openai-format.ts`).
+- Tool names, descriptions, arguments and results never reach logs, metrics or spans; only a
+  count does (`gateway_tool_calls_total{model,provider}`, `gateway.response.tool_calls`,
+  `toolCalls` in the access log). Tool names are client data and unbounded, so they are not a
+  label either. Tests feed spaced needles through the leak checks of logs and spans.
+
+Residual risk:
+
+- **Tool results are untrusted model input.** A web page, a document or an e-mail returned by a
+  tool can carry instructions aimed at the model (indirect prompt injection), and the gateway
+  cannot tell data from instructions. The content filter only catches what an operator rule
+  matches. The client must treat every call the model then makes as untrusted: validate the
+  arguments against the tool's schema, authorise the action for the end user, and confirm
+  anything destructive.
+- **Arguments are generated, not checked.** The gateway passes malformed JSON through unchanged
+  and does not validate arguments against the schema; `strict` is forwarded to OpenAI-compatible
+  upstreams and not applied by the Anthropic adapter.
+- **Tool definitions are not masked.** Developers write them; PII placed in a description or a
+  schema example reaches the provider. They are filtered on input.
+- **Masking scope.** The same four rule-based entity types as for text. A value the tool returns
+  that is not one of them (a name, an address, an order history) reaches the provider.
+- **Masked integers change type.** A card number sent as a JSON number comes back as a string in
+  generated arguments.
+- **Streamed arguments.** A blocked match longer than `holdBackChars + 1` characters as received
+  can be partly delivered before the block, as for text; the truncated call is visible to the
+  client, marked only by the finish reason.
 
 ### Log and telemetry leakage
 
@@ -236,17 +286,19 @@ updates, scanning) are outside this document; review them separately.
 
 Each verified against the code at the time of writing.
 
-| Limitation                                                                                     | Where                                             |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| PII detection is rule-based: four entity types, no names, addresses or national ids            | `pipeline/pii.ts`                                 |
-| Content filter is regex-based, operator patterns unchecked for complexity                      | `pipeline/content-filter.ts`, `config/schema.ts`  |
-| Single Redis endpoint (one ioredis client from a URL); no Sentinel or Cluster                  | `limits/redis.ts`, `RedisLimitsConnection`        |
-| Configuration is read once; tenants, keys and limits change only with a restart                | `index.ts` (no reload signal), `config/loader.ts` |
-| No per-key identity, expiry or runtime revocation                                              | `auth/api-key.ts`                                 |
-| No TLS in the process; relies on a terminating proxy                                           | `app.ts`                                          |
-| `/metrics` and probes unauthenticated; on the public port unless `adminPort` is set            | `routes/operational.ts`, `app.ts`                 |
-| No connection, per-IP or concurrency limits                                                    | `app.ts`                                          |
-| Circuit-breaker state and the memory limit store are per replica                               | `routing/circuit-breaker.ts`, `limits/`           |
-| Rate limiting and quota are suspended during a Redis outage with the default fail-open policy  | `limits/guarded.ts`                               |
-| No cap on concurrent streams; a slow but steady reader may hold one open indefinitely          | `app.ts`, `routes/chat-completions.ts`            |
-| Provider error messages (up to 200 characters, redacted) are logged and may quote request text | `providers/http.ts`                               |
+| Limitation                                                                                     | Where                                               |
+| ---------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| PII detection is rule-based: four entity types, no names, addresses or national ids            | `pipeline/pii.ts`                                   |
+| Content filter is regex-based, operator patterns unchecked for complexity                      | `pipeline/content-filter.ts`, `config/schema.ts`    |
+| Single Redis endpoint (one ioredis client from a URL); no Sentinel or Cluster                  | `limits/redis.ts`, `RedisLimitsConnection`          |
+| Configuration is read once; tenants, keys and limits change only with a restart                | `index.ts` (no reload signal), `config/loader.ts`   |
+| No per-key identity, expiry or runtime revocation                                              | `auth/api-key.ts`                                   |
+| No TLS in the process; relies on a terminating proxy                                           | `app.ts`                                            |
+| `/metrics` and probes unauthenticated; on the public port unless `adminPort` is set            | `routes/operational.ts`, `app.ts`                   |
+| No connection, per-IP or concurrency limits                                                    | `app.ts`                                            |
+| Circuit-breaker state and the memory limit store are per replica                               | `routing/circuit-breaker.ts`, `limits/`             |
+| Rate limiting and quota are suspended during a Redis outage with the default fail-open policy  | `limits/guarded.ts`                                 |
+| No cap on concurrent streams; a slow but steady reader may hold one open indefinitely          | `app.ts`, `routes/chat-completions.ts`              |
+| Provider error messages (up to 200 characters, redacted) are logged and may quote request text | `providers/http.ts`                                 |
+| Tool results reach the model unchecked apart from masking and operator filter rules            | `pipeline/masking.ts`, `pipeline/content-filter.ts` |
+| Generated tool arguments are not validated against the tool's schema                           | `providers/`, `routes/openai-format.ts`             |

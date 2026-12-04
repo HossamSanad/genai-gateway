@@ -1,6 +1,7 @@
 # 0002. Provider-neutral domain model behind an OpenAI-compatible edge
 
-Status: Accepted
+Status: Accepted. The cost "tools are rejected by validation" is superseded by
+[0018](0018-tool-calling.md).
 
 ## Context
 
