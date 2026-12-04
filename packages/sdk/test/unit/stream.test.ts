@@ -79,9 +79,54 @@ describe('streaming', () => {
       model: 'default',
       created: 1,
       text: 'Hello',
+      toolCalls: [],
       finishReason: 'stop',
       usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
     });
+  });
+
+  it('collects tool calls from interleaved fragments, in index order', async () => {
+    const toolChunk = (toolCalls: unknown[], finish: string | null = null) =>
+      JSON.stringify({
+        ...(JSON.parse(chunk(undefined)) as object),
+        choices: [{ index: 0, delta: { tool_calls: toolCalls }, finish_reason: finish }],
+        ...(finish ? { usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } } : {}),
+      });
+    const body = [
+      toolChunk([{ index: 1, id: 'b', type: 'function', function: { name: 'g', arguments: '' } }]),
+      toolChunk([
+        { index: 0, id: 'a', type: 'function', function: { name: 'f', arguments: '{"x"' } },
+      ]),
+      toolChunk([{ index: 1, function: { arguments: '{}' } }]),
+      toolChunk([{ index: 0, function: { arguments: ':1}' } }]),
+      toolChunk([], 'tool_calls'),
+    ]
+      .map((c) => `data: ${c}\n\n`)
+      .join('');
+    const { open } = setup([() => sse(`${body}data: [DONE]\n\n`)]);
+    expect(await (await open()).collect()).toMatchObject({
+      text: '',
+      toolCalls: [
+        { id: 'a', name: 'f', arguments: '{"x":1}' },
+        { id: 'b', name: 'g', arguments: '{}' },
+      ],
+      finishReason: 'tool_calls',
+    });
+  });
+
+  it('fails collect() on a tool call that never got an id or name', async () => {
+    const orphan = JSON.stringify({
+      ...(JSON.parse(chunk(undefined)) as object),
+      choices: [
+        {
+          index: 0,
+          delta: { tool_calls: [{ index: 0, function: { arguments: '{}' } }] },
+          finish_reason: null,
+        },
+      ],
+    });
+    const { open } = setup([() => sse(`data: ${orphan}\n\n${WELL_FORMED}`)]);
+    expect(await failure((await open()).collect())).toBeInstanceOf(GatewayProtocolError);
   });
 
   it('ignores choices other than 0 when collecting', async () => {

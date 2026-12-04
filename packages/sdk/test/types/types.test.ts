@@ -14,6 +14,15 @@ import {
   type CollectedCompletion,
   type GatewayErrorCode,
   type ResponseMeta,
+  type ChatCompletionMessage,
+  type ChatMessage,
+  type CollectedToolCall,
+  type Role,
+  type ToolArgumentsResult,
+  type ToolCall,
+  type ToolCallDelta,
+  type ToolChoice,
+  parseToolArguments,
 } from '../../src/index.js';
 
 const client = new GatewayClient({
@@ -83,9 +92,9 @@ describe('messages and template are mutually exclusive', () => {
   });
 
   it('rejects values outside the wire types', () => {
-    const badRole = () =>
-      // @ts-expect-error -- unknown role
-      client.chat.completions.create({ model: 'm', messages: [{ role: 'tool', content: 'x' }] });
+    // @ts-expect-error -- unknown role
+    const unknownRole: ChatMessage = { role: 'developer', content: 'x' };
+    const badRole = () => client.chat.completions.create({ model: 'm', messages: [unknownRole] });
     const badVariables = () =>
       client.chat.completions.create({
         model: 'm',
@@ -94,6 +103,75 @@ describe('messages and template are mutually exclusive', () => {
       });
     expectTypeOf(badRole).toBeFunction();
     expectTypeOf(badVariables).toBeFunction();
+  });
+});
+
+describe('tool calling', () => {
+  const call: ToolCall = {
+    id: 'c',
+    type: 'function',
+    function: { name: 'f', arguments: '{}' },
+  };
+
+  it('accepts tool messages and assistant messages with tool calls and null content', () => {
+    const history = [
+      { role: 'user', content: 'x' },
+      { role: 'assistant', content: null, tool_calls: [call] },
+      { role: 'assistant', tool_calls: [call] },
+      { role: 'tool', tool_call_id: 'c', content: 'r' },
+    ] satisfies ChatMessage[];
+    const withTools = () =>
+      client.chat.completions.create({
+        model: 'm',
+        messages: history,
+        tools: [{ type: 'function', function: { name: 'f', parameters: { type: 'object' } } }],
+        tool_choice: { type: 'function', function: { name: 'f' } },
+        parallel_tool_calls: false,
+      });
+    expectTypeOf(withTools).returns.toEqualTypeOf<APIPromise<ChatCompletion>>();
+  });
+
+  it('needs a narrowed role: { role: Role } could be an assistant message of either shape', () => {
+    // @ts-expect-error -- `assistant` has two shapes (with and without tool calls)
+    const fromRole = (role: Role, content: string): ChatMessage => ({ role, content });
+    const narrowed = (role: Role, content: string): ChatMessage =>
+      role === 'assistant' ? { role, content } : { role, content };
+    expectTypeOf(fromRole).toBeFunction();
+    expectTypeOf(narrowed).returns.toEqualTypeOf<ChatMessage>();
+  });
+
+  it('rejects an assistant message without content or tool calls, and a tool message without its id', () => {
+    // @ts-expect-error -- content may only be null with tool calls
+    const nullContent: ChatMessage = { role: 'assistant', content: null };
+    // @ts-expect-error -- a tool message answers a call id
+    const noId: ChatMessage = { role: 'tool', content: 'r' };
+    // @ts-expect-error -- unknown tool_choice
+    const choice: ToolChoice = 'any';
+    expectTypeOf(nullContent).toBeObject();
+    expectTypeOf(noId).toBeObject();
+    expectTypeOf(choice).toEqualTypeOf<ToolChoice>();
+  });
+
+  it('narrows the reply content by its tool calls, and the reply can be sent back as history', () => {
+    const message = {} as ChatCompletionMessage;
+    if (message.tool_calls === undefined) {
+      expectTypeOf(message.content).toEqualTypeOf<string>();
+    } else {
+      expectTypeOf(message.content).toEqualTypeOf<string | null>();
+      expectTypeOf(message.tool_calls).toEqualTypeOf<ToolCall[]>();
+    }
+    const sendBack = (reply: ChatCompletionMessage): ChatMessage[] => [reply];
+    expectTypeOf(sendBack).returns.toEqualTypeOf<ChatMessage[]>();
+  });
+
+  it('types streamed fragments, collected calls and argument parsing', () => {
+    type Delta = ChatCompletionChunk['choices'][number]['delta'];
+    expectTypeOf<NonNullable<Delta['tool_calls']>[number]>().toEqualTypeOf<ToolCallDelta>();
+    expectTypeOf<CollectedCompletion['toolCalls']>().toEqualTypeOf<CollectedToolCall[]>();
+    expectTypeOf(parseToolArguments).returns.toEqualTypeOf<ToolArgumentsResult>();
+    const result = parseToolArguments('{}');
+    if (result.ok) expectTypeOf(result.value).toEqualTypeOf<Record<string, unknown>>();
+    else expectTypeOf(result.error).toEqualTypeOf<string>();
   });
 });
 

@@ -5,12 +5,25 @@ import { GatewayConnectionError, GatewayError, GatewayProtocolError } from './er
 import { SseParser } from './sse.js';
 import type { ChatCompletionChunk, FinishReason, Usage } from './types.js';
 
+/** A tool call assembled from its streamed fragments. */
+export interface CollectedToolCall {
+  id: string;
+  name: string;
+  /** The concatenated argument fragments: JSON text as the model wrote it. */
+  arguments: string;
+}
+
 /** A streamed completion collected into one result. */
 export interface CollectedCompletion {
   id: string;
   model: string;
   created: number;
   text: string;
+  /**
+   * The tool calls in index order; empty when there are none. Execute them only when
+   * `finishReason` is `tool_calls`: with `length` or `content_filter` the last call may be cut off.
+   */
+  toolCalls: CollectedToolCall[];
   finishReason: FinishReason;
   usage: Usage;
 }
@@ -65,10 +78,14 @@ export class ChatCompletionStream implements AsyncIterable<ChatCompletionChunk> 
     }
   }
 
-  /** Reads the whole stream: the concatenated text of choice 0, its finish reason and usage. */
+  /**
+   * Reads the whole stream: the concatenated text of choice 0, its tool calls assembled from
+   * their fragments, its finish reason and usage.
+   */
   async collect(): Promise<CollectedCompletion> {
     let last: ChatCompletionChunk | undefined;
     let text = '';
+    const calls = new Map<number, Partial<CollectedToolCall> & { arguments: string }>();
     let finishReason: FinishReason | undefined;
     let usage: Usage | undefined;
     for await (const chunk of this) {
@@ -76,6 +93,13 @@ export class ChatCompletionStream implements AsyncIterable<ChatCompletionChunk> 
       for (const choice of chunk.choices) {
         if (choice.index !== 0) continue;
         text += choice.delta.content ?? '';
+        for (const fragment of choice.delta.tool_calls ?? []) {
+          const call = calls.get(fragment.index) ?? { arguments: '' };
+          call.id ??= fragment.id;
+          call.name ??= fragment.function.name;
+          call.arguments += fragment.function.arguments;
+          calls.set(fragment.index, call);
+        }
         finishReason = choice.finish_reason ?? finishReason;
       }
       usage = chunk.usage ?? usage;
@@ -83,7 +107,16 @@ export class ChatCompletionStream implements AsyncIterable<ChatCompletionChunk> 
     if (!last || finishReason === undefined || usage === undefined) {
       throw new GatewayProtocolError('The stream completed without a finish reason and usage.');
     }
-    return { id: last.id, model: last.model, created: last.created, text, finishReason, usage };
+    const toolCalls = [...calls]
+      .sort(([a], [b]) => a - b)
+      .map(([, call]): CollectedToolCall => {
+        if (call.id === undefined || call.name === undefined) {
+          throw new GatewayProtocolError('The stream carried a tool call without an id or name.');
+        }
+        return { id: call.id, name: call.name, arguments: call.arguments };
+      });
+    const { id, model, created } = last;
+    return { id, model, created, text, toolCalls, finishReason, usage };
   }
 
   async *#chunks(): AsyncGenerator<ChatCompletionChunk, void, undefined> {

@@ -48,6 +48,71 @@ The return type of `create()` follows `stream`: `APIPromise<ChatCompletion>` wit
 `APIPromise<ChatCompletionStream>` with `stream: true`. Passing both `messages` and `template`, or
 neither, is a type error.
 
+## Tool calling
+
+The OpenAI wire format: `tools`, `tool_choice`, `parallel_tool_calls`, assistant messages with
+`tool_calls`, and `tool` messages with the result of each call. The SDK does not run tools and has
+no agent loop; your code decides what to execute.
+
+```ts
+import { parseToolArguments, type ChatMessage, type Tool } from '@genai-gateway/sdk';
+
+const tools: Tool[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'lookup_order',
+      description: 'Finds the orders placed with an e-mail address',
+      parameters: {
+        type: 'object',
+        properties: { email: { type: 'string' } },
+        required: ['email'],
+      },
+    },
+  },
+];
+const messages: ChatMessage[] = [{ role: 'user', content: 'Where is my order?' }];
+
+const completion = await client.chat.completions.create({ model: 'default', messages, tools });
+const reply = completion.choices[0]!.message;
+if (reply.tool_calls) {
+  messages.push(reply); // the reply is valid history as it is
+  for (const call of reply.tool_calls) {
+    const args = parseToolArguments(call); // { ok: true, value } or { ok: false, error }
+    const result = args.ok ? await lookupOrder(args.value) : `Invalid arguments: ${args.error}`;
+    messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+  }
+  // ...and call create() again with the results.
+}
+
+// Streaming: fragments arrive in chunk.choices[0].delta.tool_calls; collect() assembles them.
+const stream = await client.chat.completions.create({
+  model: 'default',
+  messages,
+  tools,
+  stream: true,
+});
+const { text, toolCalls, finishReason } = await stream.collect();
+// toolCalls: [{ id, name, arguments }] in index order
+```
+
+- Types: `ChatCompletionMessage` is `{ content: string }` without tool calls and
+  `{ content: string | null, tool_calls }` with them, so checking `tool_calls` narrows `content`.
+  In requests, an assistant message may have `null` or no `content` only together with
+  `tool_calls`. Because `assistant` has these two shapes, an object typed `{ role: Role }` is no
+  longer assignable to `ChatMessage` without narrowing the role first.
+- Execute calls only when the finish reason is `tool_calls`. With `length` the model ran out of
+  tokens, and with `content_filter` the gateway cut the stream: in both cases the last call's
+  arguments may be incomplete.
+- `parseToolArguments` accepts a `ToolCall`, a collected call or the arguments text. It returns a
+  result instead of throwing, because models do produce invalid JSON, and it accepts only a JSON
+  object. It does not validate against the tool's schema.
+- With PII masking on, the model sees placeholders such as `<EMAIL_1_3f9a2c7e>`; the arguments you
+  receive carry the real values again, so the tool gets what the user typed.
+- The gateway validates the conversation as OpenAI does (see the gateway's architecture document):
+  each `tool` message must answer a call of the assistant message right before it, every call must
+  be answered, and history arguments must be a JSON object.
+
 ## Errors
 
 Every error extends `GatewayError`:
