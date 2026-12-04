@@ -143,6 +143,9 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: 'false'
       GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/genai-gateway.json
+      # Jaeger 2.x serves only its v3 query API (/api/v3/...); Grafana's Jaeger data source calls
+      # the removed /api/services and /api/traces (404) unless this toggle switches it to v3.
+      GF_FEATURE_TOGGLES_ENABLE: jaegerEnableGrpcEndpoint
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
     volumes:
