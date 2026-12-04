@@ -10,3 +10,5 @@ coverage/
 .DS_Store
 *.log
 .claude/
+# examples/ollama/record-proxy.mjs output
+ollama-traffic.jsonl

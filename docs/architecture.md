@@ -961,6 +961,11 @@ restart (in Kubernetes the hashed ConfigMap name rolls the pods).
 - Adapter tests against local fake upstream HTTP servers that replay realistic provider responses,
   including malformed SSE, mid-stream disconnects and error statuses; a fault-injection suite runs
   real adapters against misbehaving upstreams through the router and the app.
+- Bytes captured from a real Ollama server (`test/fixtures/ollama`) replayed through the whole
+  app: plain and streamed completions, masked tool calls, ignored `tool_choice`, a missing model.
+- An opt-in live suite (`npm run test:live`, never in `npm test` or CI) against a real
+  OpenAI-compatible server and model, asserting invariants rather than wording; results and the
+  scenarios run by hand are in [live-testing.md](live-testing.md).
 - Integration tests through `buildApp` + `inject` covering the full lifecycle and every error code,
   and through a real listening server where connections matter: client disconnects, and the
   shutdown sequence (requests during the delay, a request arriving mid-drain on an open

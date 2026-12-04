@@ -66,7 +66,7 @@ With the live model, `none` went from 10 of 10 requests calling a tool to 0 of 1
 choice is weaker than on OpenAI: asked "What time is it?" with only `get_time` offered, the model
 called it in 5 of 10 requests and answered in text otherwise (with every tool offered it called
 `get_time` in 10 of 10), so emulation guarantees that no other tool is called, not that the named
-one is.
+one is ([live testing](../live-testing.md)).
 
 Malformed argument JSON from an upstream is passed through unchanged: the client decides what to
 do with it. A stream that ends without its terminator fails as before, also in the middle of a
