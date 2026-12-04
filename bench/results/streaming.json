@@ -1,0 +1,847 @@
+{
+  "command": "npm run bench -- streaming",
+  "startedAt": "2026-12-04T00:19:47.468Z",
+  "durationSeconds": 302,
+  "loadAverage": {
+    "before": [4.67, 4.79, 4.88],
+    "after": [3.1, 3.75, 4.35]
+  },
+  "machine": {
+    "cpu": "Apple M5",
+    "logicalCpus": 10,
+    "performanceCores": "4",
+    "efficiencyCores": "6",
+    "memoryGiB": 16,
+    "os": "macOS 26.7.3",
+    "node": "v22.22.1",
+    "somaxconn": "128",
+    "gitCommit": "148021b"
+  },
+  "scenario": "streaming",
+  "parameters": {
+    "levels": [100, 500, 1000],
+    "durationMs": 15000,
+    "warmupMs": 3000,
+    "upstreamProfile": {
+      "latencyMs": 50,
+      "chunks": 50,
+      "chunkIntervalMs": 20,
+      "stamp": true
+    },
+    "upstreamWorkers": 3
+  },
+  "correct": true,
+  "rows": [
+    {
+      "streams": 100,
+      "targets": {
+        "direct": {
+          "completed": 1415,
+          "failed": 0,
+          "ttftMs": {
+            "n": 1415,
+            "mean": 50.88,
+            "p50": 50.87,
+            "p95": 51.79,
+            "p99": 52.03,
+            "max": 57.47
+          },
+          "chunkLagMs": {
+            "n": 70750,
+            "mean": -4.11,
+            "p50": -4.15,
+            "p95": -3.92,
+            "p99": -3.69,
+            "max": 3.7
+          }
+        },
+        "gateway-pipeline-off": {
+          "completed": 1415,
+          "failed": 0,
+          "ttftMs": {
+            "n": 1415,
+            "mean": 52.36,
+            "p50": 52.26,
+            "p95": 54.02,
+            "p99": 54.86,
+            "max": 60.35
+          },
+          "chunkLagMs": {
+            "n": 70750,
+            "mean": -3.43,
+            "p50": -3.62,
+            "p95": -2.17,
+            "p99": -1.27,
+            "max": 4.56
+          },
+          "addedTtftMs": {
+            "p50": 1.39,
+            "p95": 2.23,
+            "p99": 2.83
+          },
+          "addedChunkLagMs": {
+            "p50": 0.53,
+            "p95": 1.75,
+            "p99": 2.42
+          }
+        },
+        "gateway-masking": {
+          "completed": 1416,
+          "failed": 0,
+          "ttftMs": {
+            "n": 1416,
+            "mean": 52.45,
+            "p50": 52.31,
+            "p95": 54.45,
+            "p99": 55.75,
+            "max": 57.55
+          },
+          "chunkLagMs": {
+            "n": 70800,
+            "mean": -3.36,
+            "p50": -3.56,
+            "p95": -2.01,
+            "p99": -1.1,
+            "max": 5.58
+          },
+          "addedTtftMs": {
+            "p50": 1.44,
+            "p95": 2.66,
+            "p99": 3.72
+          },
+          "addedChunkLagMs": {
+            "p50": 0.59,
+            "p95": 1.91,
+            "p99": 2.59
+          }
+        },
+        "gateway-masking-filter": {
+          "completed": 1416,
+          "failed": 0,
+          "ttftMs": {
+            "n": 1416,
+            "mean": 72.52,
+            "p50": 72.45,
+            "p95": 74.43,
+            "p99": 75.38,
+            "max": 76.51
+          },
+          "chunkLagMs": {
+            "n": 70800,
+            "mean": 36.29,
+            "p50": 37.41,
+            "p95": 39.21,
+            "p99": 40.18,
+            "max": 42.39
+          },
+          "addedTtftMs": {
+            "p50": 21.58,
+            "p95": 22.64,
+            "p99": 23.35
+          },
+          "addedChunkLagMs": {
+            "p50": 41.56,
+            "p95": 43.13,
+            "p99": 43.87
+          }
+        }
+      }
+    },
+    {
+      "streams": 500,
+      "targets": {
+        "direct": {
+          "completed": 7134,
+          "failed": 0,
+          "ttftMs": {
+            "n": 7134,
+            "mean": 50.74,
+            "p50": 50.73,
+            "p95": 51.62,
+            "p99": 52.04,
+            "max": 52.91
+          },
+          "chunkLagMs": {
+            "n": 356700,
+            "mean": -4.01,
+            "p50": -4.06,
+            "p95": -3.66,
+            "p99": -3.46,
+            "max": 1.53
+          }
+        },
+        "gateway-pipeline-off": {
+          "completed": 7141,
+          "failed": 0,
+          "ttftMs": {
+            "n": 7141,
+            "mean": 53.54,
+            "p50": 52.97,
+            "p95": 56.53,
+            "p99": 68.36,
+            "max": 108.81
+          },
+          "chunkLagMs": {
+            "n": 357050,
+            "mean": -2.64,
+            "p50": -3.02,
+            "p95": -0.37,
+            "p99": 2.46,
+            "max": 42.92
+          },
+          "addedTtftMs": {
+            "p50": 2.24,
+            "p95": 4.91,
+            "p99": 16.32
+          },
+          "addedChunkLagMs": {
+            "p50": 1.04,
+            "p95": 3.29,
+            "p99": 5.92
+          }
+        },
+        "gateway-masking": {
+          "completed": 7135,
+          "failed": 0,
+          "ttftMs": {
+            "n": 7135,
+            "mean": 54.13,
+            "p50": 53.72,
+            "p95": 57.7,
+            "p99": 61.62,
+            "max": 88.58
+          },
+          "chunkLagMs": {
+            "n": 356750,
+            "mean": -2.37,
+            "p50": -2.7,
+            "p95": 0.14,
+            "p99": 1.99,
+            "max": 29.58
+          },
+          "addedTtftMs": {
+            "p50": 2.99,
+            "p95": 6.08,
+            "p99": 9.58
+          },
+          "addedChunkLagMs": {
+            "p50": 1.36,
+            "p95": 3.8,
+            "p99": 5.45
+          }
+        },
+        "gateway-masking-filter": {
+          "completed": 7134,
+          "failed": 0,
+          "ttftMs": {
+            "n": 7134,
+            "mean": 78.01,
+            "p50": 76.74,
+            "p95": 86.91,
+            "p99": 92.88,
+            "max": 101.25
+          },
+          "chunkLagMs": {
+            "n": 356700,
+            "mean": 38.65,
+            "p50": 39.23,
+            "p95": 44.45,
+            "p99": 47.15,
+            "max": 54.02
+          },
+          "addedTtftMs": {
+            "p50": 26.01,
+            "p95": 35.29,
+            "p99": 40.84
+          },
+          "addedChunkLagMs": {
+            "p50": 43.29,
+            "p95": 48.11,
+            "p99": 50.61
+          }
+        }
+      }
+    },
+    {
+      "streams": 1000,
+      "targets": {
+        "direct": {
+          "completed": 14225,
+          "failed": 0,
+          "ttftMs": {
+            "n": 14225,
+            "mean": 50.91,
+            "p50": 50.85,
+            "p95": 52.15,
+            "p99": 52.85,
+            "max": 54.11
+          },
+          "chunkLagMs": {
+            "n": 711250,
+            "mean": -3.98,
+            "p50": -4.12,
+            "p95": -3.15,
+            "p99": -2.53,
+            "max": 1.96
+          }
+        },
+        "gateway-pipeline-off": {
+          "completed": 12710,
+          "failed": 0,
+          "ttftMs": {
+            "n": 12710,
+            "mean": 151.85,
+            "p50": 154.49,
+            "p95": 186.3,
+            "p99": 202.99,
+            "max": 231.92
+          },
+          "chunkLagMs": {
+            "n": 635500,
+            "mean": 19.12,
+            "p50": 17.08,
+            "p95": 51.33,
+            "p99": 63.56,
+            "max": 102.29
+          },
+          "addedTtftMs": {
+            "p50": 103.64,
+            "p95": 134.15,
+            "p99": 150.14
+          },
+          "addedChunkLagMs": {
+            "p50": 21.2,
+            "p95": 54.48,
+            "p99": 66.09
+          }
+        },
+        "gateway-masking": {
+          "completed": 12344,
+          "failed": 0,
+          "ttftMs": {
+            "n": 12344,
+            "mean": 153.91,
+            "p50": 153.09,
+            "p95": 197.62,
+            "p99": 211,
+            "max": 223.77
+          },
+          "chunkLagMs": {
+            "n": 617200,
+            "mean": 20.5,
+            "p50": 18.24,
+            "p95": 56.13,
+            "p99": 69.77,
+            "max": 99.69
+          },
+          "addedTtftMs": {
+            "p50": 102.24,
+            "p95": 145.47,
+            "p99": 158.15
+          },
+          "addedChunkLagMs": {
+            "p50": 22.36,
+            "p95": 59.28,
+            "p99": 72.3
+          }
+        },
+        "gateway-masking-filter": {
+          "completed": 12023,
+          "failed": 0,
+          "ttftMs": {
+            "n": 12023,
+            "mean": 207.55,
+            "p50": 199.57,
+            "p95": 244.7,
+            "p99": 265.65,
+            "max": 5075.91
+          },
+          "chunkLagMs": {
+            "n": 601150,
+            "mean": 61.69,
+            "p50": 59.8,
+            "p95": 100.01,
+            "p99": 117.46,
+            "max": 153.99
+          },
+          "addedTtftMs": {
+            "p50": 148.72,
+            "p95": 192.55,
+            "p99": 212.8
+          },
+          "addedChunkLagMs": {
+            "p50": 63.92,
+            "p95": 103.16,
+            "p99": 119.99
+          }
+        }
+      }
+    }
+  ],
+  "tokenSized": {
+    "upstreamProfile": {
+      "latencyMs": 50,
+      "chunks": 50,
+      "chunkIntervalMs": 20,
+      "chunkText": " tok"
+    },
+    "streams": 100,
+    "targets": {
+      "direct": {
+        "completed": 1409,
+        "ttftMs": {
+          "n": 1409,
+          "mean": 50.88,
+          "p50": 50.81,
+          "p95": 51.75,
+          "p99": 52.29,
+          "max": 65.77
+        },
+        "addedTtftP50Ms": 0
+      },
+      "gateway-pipeline-off": {
+        "completed": 1414,
+        "ttftMs": {
+          "n": 1414,
+          "mean": 52.16,
+          "p50": 52.05,
+          "p95": 53.99,
+          "p99": 54.98,
+          "max": 57.01
+        },
+        "addedTtftP50Ms": 1.24
+      },
+      "gateway-masking-filter": {
+        "completed": 1416,
+        "ttftMs": {
+          "n": 1416,
+          "mean": 216.31,
+          "p50": 216.32,
+          "p95": 219.26,
+          "p99": 220.6,
+          "max": 222.38
+        },
+        "addedTtftP50Ms": 165.51
+      }
+    }
+  },
+  "runs": [
+    {
+      "target": "direct",
+      "streams": 100,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 1415,
+        "done": 1415,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 1415,
+        "mean": 50.88,
+        "p50": 50.87,
+        "p95": 51.79,
+        "p99": 52.03,
+        "max": 57.47
+      },
+      "chunkLagMs": {
+        "n": 70750,
+        "mean": -4.11,
+        "p50": -4.15,
+        "p95": -3.92,
+        "p99": -3.69,
+        "max": 3.7
+      }
+    },
+    {
+      "target": "gateway-pipeline-off",
+      "streams": 100,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 1415,
+        "done": 1415,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 1415,
+        "mean": 52.36,
+        "p50": 52.26,
+        "p95": 54.02,
+        "p99": 54.86,
+        "max": 60.35
+      },
+      "chunkLagMs": {
+        "n": 70750,
+        "mean": -3.43,
+        "p50": -3.62,
+        "p95": -2.17,
+        "p99": -1.27,
+        "max": 4.56
+      },
+      "gateway": {
+        "rssBytes": 144392192,
+        "heapUsedBytes": 46110768,
+        "eventLoopLagP99Seconds": 0.011452415
+      }
+    },
+    {
+      "target": "gateway-masking",
+      "streams": 100,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 1416,
+        "done": 1416,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 1416,
+        "mean": 52.45,
+        "p50": 52.31,
+        "p95": 54.45,
+        "p99": 55.75,
+        "max": 57.55
+      },
+      "chunkLagMs": {
+        "n": 70800,
+        "mean": -3.36,
+        "p50": -3.56,
+        "p95": -2.01,
+        "p99": -1.1,
+        "max": 5.58
+      },
+      "gateway": {
+        "rssBytes": 149504000,
+        "heapUsedBytes": 42592304,
+        "eventLoopLagP99Seconds": 0.011526143
+      }
+    },
+    {
+      "target": "gateway-masking-filter",
+      "streams": 100,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 1416,
+        "done": 1416,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 1416,
+        "mean": 72.52,
+        "p50": 72.45,
+        "p95": 74.43,
+        "p99": 75.38,
+        "max": 76.51
+      },
+      "chunkLagMs": {
+        "n": 70800,
+        "mean": 36.29,
+        "p50": 37.41,
+        "p95": 39.21,
+        "p99": 40.18,
+        "max": 42.39
+      },
+      "gateway": {
+        "rssBytes": 147324928,
+        "heapUsedBytes": 42110136,
+        "eventLoopLagP99Seconds": 0.011452415
+      }
+    },
+    {
+      "target": "direct",
+      "streams": 500,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 7134,
+        "done": 7134,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 7134,
+        "mean": 50.74,
+        "p50": 50.73,
+        "p95": 51.62,
+        "p99": 52.04,
+        "max": 52.91
+      },
+      "chunkLagMs": {
+        "n": 356700,
+        "mean": -4.01,
+        "p50": -4.06,
+        "p95": -3.66,
+        "p99": -3.46,
+        "max": 1.53
+      }
+    },
+    {
+      "target": "gateway-pipeline-off",
+      "streams": 500,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 7141,
+        "done": 7141,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 7141,
+        "mean": 53.54,
+        "p50": 52.97,
+        "p95": 56.53,
+        "p99": 68.36,
+        "max": 108.81
+      },
+      "chunkLagMs": {
+        "n": 357050,
+        "mean": -2.64,
+        "p50": -3.02,
+        "p95": -0.37,
+        "p99": 2.46,
+        "max": 42.92
+      },
+      "gateway": {
+        "rssBytes": 361381888,
+        "heapUsedBytes": 92373568,
+        "eventLoopLagP99Seconds": 0.012607487
+      }
+    },
+    {
+      "target": "gateway-masking",
+      "streams": 500,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 7135,
+        "done": 7135,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 7135,
+        "mean": 54.13,
+        "p50": 53.72,
+        "p95": 57.7,
+        "p99": 61.62,
+        "max": 88.58
+      },
+      "chunkLagMs": {
+        "n": 356750,
+        "mean": -2.37,
+        "p50": -2.7,
+        "p95": 0.14,
+        "p99": 1.99,
+        "max": 29.58
+      },
+      "gateway": {
+        "rssBytes": 390332416,
+        "heapUsedBytes": 98036984,
+        "eventLoopLagP99Seconds": 0.013475839
+      }
+    },
+    {
+      "target": "gateway-masking-filter",
+      "streams": 500,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 7134,
+        "done": 7134,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 7134,
+        "mean": 78.01,
+        "p50": 76.74,
+        "p95": 86.91,
+        "p99": 92.88,
+        "max": 101.25
+      },
+      "chunkLagMs": {
+        "n": 356700,
+        "mean": 38.65,
+        "p50": 39.23,
+        "p95": 44.45,
+        "p99": 47.15,
+        "max": 54.02
+      },
+      "gateway": {
+        "rssBytes": 400850944,
+        "heapUsedBytes": 119417384,
+        "eventLoopLagP99Seconds": 0.017301503
+      }
+    },
+    {
+      "target": "direct",
+      "streams": 1000,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 14225,
+        "done": 14225,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 14225,
+        "mean": 50.91,
+        "p50": 50.85,
+        "p95": 52.15,
+        "p99": 52.85,
+        "max": 54.11
+      },
+      "chunkLagMs": {
+        "n": 711250,
+        "mean": -3.98,
+        "p50": -4.12,
+        "p95": -3.15,
+        "p99": -2.53,
+        "max": 1.96
+      }
+    },
+    {
+      "target": "gateway-pipeline-off",
+      "streams": 1000,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 12710,
+        "done": 12710,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 12710,
+        "mean": 151.85,
+        "p50": 154.49,
+        "p95": 186.3,
+        "p99": 202.99,
+        "max": 231.92
+      },
+      "chunkLagMs": {
+        "n": 635500,
+        "mean": 19.12,
+        "p50": 17.08,
+        "p95": 51.33,
+        "p99": 63.56,
+        "max": 102.29
+      },
+      "gateway": {
+        "rssBytes": 535642112,
+        "heapUsedBytes": 237246080,
+        "eventLoopLagP99Seconds": 0.043057151
+      }
+    },
+    {
+      "target": "gateway-masking",
+      "streams": 1000,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 12344,
+        "done": 12344,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 12344,
+        "mean": 153.91,
+        "p50": 153.09,
+        "p95": 197.62,
+        "p99": 211,
+        "max": 223.77
+      },
+      "chunkLagMs": {
+        "n": 617200,
+        "mean": 20.5,
+        "p50": 18.24,
+        "p95": 56.13,
+        "p99": 69.77,
+        "max": 99.69
+      },
+      "gateway": {
+        "rssBytes": 554614784,
+        "heapUsedBytes": 370076456,
+        "eventLoopLagP99Seconds": 0.051773439
+      }
+    },
+    {
+      "target": "gateway-masking-filter",
+      "streams": 1000,
+      "durationMs": 15000,
+      "outcomes": {
+        "total": 12023,
+        "done": 12023,
+        "errorEvent": 0,
+        "transportError": 0,
+        "other": 0,
+        "badContent": 0
+      },
+      "byError": {},
+      "requestIdsMissing": 0,
+      "ttftMs": {
+        "n": 12023,
+        "mean": 207.55,
+        "p50": 199.57,
+        "p95": 244.7,
+        "p99": 265.65,
+        "max": 5075.91
+      },
+      "chunkLagMs": {
+        "n": 601150,
+        "mean": 61.69,
+        "p50": 59.8,
+        "p95": 100.01,
+        "p99": 117.46,
+        "max": 153.99
+      },
+      "gateway": {
+        "rssBytes": 568868864,
+        "heapUsedBytes": 283547584,
+        "eventLoopLagP99Seconds": 0.060162047
+      }
+    }
+  ]
+}

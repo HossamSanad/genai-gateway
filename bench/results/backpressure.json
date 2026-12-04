@@ -1,0 +1,422 @@
+{
+  "command": "npm run bench -- backpressure",
+  "startedAt": "2026-12-04T00:32:55.368Z",
+  "durationSeconds": 63,
+  "loadAverage": {
+    "before": [5.16, 4.21, 4.27],
+    "after": [4.36, 4.21, 4.26]
+  },
+  "machine": {
+    "cpu": "Apple M5",
+    "logicalCpus": 10,
+    "performanceCores": "4",
+    "efficiencyCores": "6",
+    "memoryGiB": 16,
+    "os": "macOS 26.7.3",
+    "node": "v22.22.1",
+    "somaxconn": "128",
+    "gitCommit": "148021b"
+  },
+  "scenario": "backpressure",
+  "parameters": {
+    "readers": 20,
+    "durationMs": 60000,
+    "readerPace": "at most one 16 KiB socket read every 100 ms",
+    "upstreamProfile": {
+      "latencyMs": 0,
+      "chunks": 25000,
+      "chunkIntervalMs": 0,
+      "chunkChars": 4096
+    },
+    "upstreamStreamBytesApprox": 106150000,
+    "pipeline": "masking + content filter"
+  },
+  "baseline": {
+    "gatewayRssBytes": 117817344,
+    "heapUsedBytes": 32259000,
+    "externalBytes": 2950677,
+    "activeStreams": 0,
+    "upstreamWrittenBytes": 0,
+    "clientReadBytes": 0,
+    "gapBytes": 0,
+    "clientErrors": 0
+  },
+  "samples": [
+    {
+      "tSeconds": 2,
+      "gatewayRssBytes": 216629248,
+      "heapUsedBytes": 87388632,
+      "externalBytes": 44464427,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 83620224,
+      "clientReadBytes": 24047400,
+      "gapBytes": 59572824,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 4,
+      "gatewayRssBytes": 282099712,
+      "heapUsedBytes": 127103720,
+      "externalBytes": 76201683,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 109990460,
+      "clientReadBytes": 50261800,
+      "gapBytes": 59728660,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 6,
+      "gatewayRssBytes": 309182464,
+      "heapUsedBytes": 125109992,
+      "externalBytes": 27641555,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 134585660,
+      "clientReadBytes": 76476200,
+      "gapBytes": 58109460,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 8,
+      "gatewayRssBytes": 337674240,
+      "heapUsedBytes": 153319816,
+      "externalBytes": 14681416,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 162870140,
+      "clientReadBytes": 102690600,
+      "gapBytes": 60179540,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 10,
+      "gatewayRssBytes": 362364928,
+      "heapUsedBytes": 184971728,
+      "externalBytes": 23477132,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 187465340,
+      "clientReadBytes": 128905000,
+      "gapBytes": 58560340,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 12,
+      "gatewayRssBytes": 390086656,
+      "heapUsedBytes": 206563696,
+      "externalBytes": 35524660,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 212880380,
+      "clientReadBytes": 155119400,
+      "gapBytes": 57760980,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 14.1,
+      "gatewayRssBytes": 422871040,
+      "heapUsedBytes": 233172896,
+      "externalBytes": 26867889,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 242121340,
+      "clientReadBytes": 181333800,
+      "gapBytes": 60787540,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 16.1,
+      "gatewayRssBytes": 455327744,
+      "heapUsedBytes": 260852520,
+      "externalBytes": 22881182,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 268561180,
+      "clientReadBytes": 207548200,
+      "gapBytes": 61012980,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 18.1,
+      "gatewayRssBytes": 482656256,
+      "heapUsedBytes": 294345648,
+      "externalBytes": 51184030,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 293429660,
+      "clientReadBytes": 233762600,
+      "gapBytes": 59667060,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 20.1,
+      "gatewayRssBytes": 509984768,
+      "heapUsedBytes": 315371360,
+      "externalBytes": 40611260,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 318844700,
+      "clientReadBytes": 258666280,
+      "gapBytes": 60178420,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 22.1,
+      "gatewayRssBytes": 507248640,
+      "heapUsedBytes": 341701192,
+      "externalBytes": 33500549,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 343918140,
+      "clientReadBytes": 284880680,
+      "gapBytes": 59037460,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 24.1,
+      "gatewayRssBytes": 540409856,
+      "heapUsedBytes": 354015192,
+      "externalBytes": 16753560,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 370153020,
+      "clientReadBytes": 311095080,
+      "gapBytes": 59057940,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 26.1,
+      "gatewayRssBytes": 559038464,
+      "heapUsedBytes": 378908424,
+      "externalBytes": 23773710,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 396046300,
+      "clientReadBytes": 337309480,
+      "gapBytes": 58736820,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 28.1,
+      "gatewayRssBytes": 590446592,
+      "heapUsedBytes": 415499800,
+      "externalBytes": 55853887,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 422417820,
+      "clientReadBytes": 363523880,
+      "gapBytes": 58893940,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 30.1,
+      "gatewayRssBytes": 616792064,
+      "heapUsedBytes": 436275920,
+      "externalBytes": 30939577,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 447696220,
+      "clientReadBytes": 389738280,
+      "gapBytes": 57957940,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 32.1,
+      "gatewayRssBytes": 656949248,
+      "heapUsedBytes": 472464008,
+      "externalBytes": 61874114,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 476937180,
+      "clientReadBytes": 415952680,
+      "gapBytes": 60984500,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 34.1,
+      "gatewayRssBytes": 685948928,
+      "heapUsedBytes": 485442560,
+      "externalBytes": 30953350,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 502078940,
+      "clientReadBytes": 442167080,
+      "gapBytes": 59911860,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 36.1,
+      "gatewayRssBytes": 711917568,
+      "heapUsedBytes": 513258776,
+      "externalBytes": 24921468,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 528108860,
+      "clientReadBytes": 468381480,
+      "gapBytes": 59727380,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 38.1,
+      "gatewayRssBytes": 735821824,
+      "heapUsedBytes": 532821344,
+      "externalBytes": 24784540,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 553113980,
+      "clientReadBytes": 493285160,
+      "gapBytes": 59828820,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 40.2,
+      "gatewayRssBytes": 691224576,
+      "heapUsedBytes": 560238416,
+      "externalBytes": 21283777,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 578460700,
+      "clientReadBytes": 519499560,
+      "gapBytes": 58961140,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 42.2,
+      "gatewayRssBytes": 647757824,
+      "heapUsedBytes": 600528792,
+      "externalBytes": 48079124,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 605105500,
+      "clientReadBytes": 545713960,
+      "gapBytes": 59391540,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 44.2,
+      "gatewayRssBytes": 783761408,
+      "heapUsedBytes": 616456424,
+      "externalBytes": 44131450,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 631750300,
+      "clientReadBytes": 571928360,
+      "gapBytes": 59821940,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 46.2,
+      "gatewayRssBytes": 679788544,
+      "heapUsedBytes": 660409232,
+      "externalBytes": 68194856,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 655662300,
+      "clientReadBytes": 598142760,
+      "gapBytes": 57519540,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 48.2,
+      "gatewayRssBytes": 843415552,
+      "heapUsedBytes": 665636680,
+      "externalBytes": 33442661,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 680667420,
+      "clientReadBytes": 624357160,
+      "gapBytes": 56310260,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 50.2,
+      "gatewayRssBytes": 772079616,
+      "heapUsedBytes": 702248552,
+      "externalBytes": 58149258,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 711069820,
+      "clientReadBytes": 650571560,
+      "gapBytes": 60498260,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 52.2,
+      "gatewayRssBytes": 928923648,
+      "heapUsedBytes": 710442736,
+      "externalBytes": 22527659,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 736826460,
+      "clientReadBytes": 676785960,
+      "gapBytes": 60040500,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 54.2,
+      "gatewayRssBytes": 929071104,
+      "heapUsedBytes": 746445864,
+      "externalBytes": 45686035,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 760875100,
+      "clientReadBytes": 703000360,
+      "gapBytes": 57874740,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 56.2,
+      "gatewayRssBytes": 861487104,
+      "heapUsedBytes": 782486480,
+      "externalBytes": 68945712,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 787588220,
+      "clientReadBytes": 729214760,
+      "gapBytes": 58373460,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 58.2,
+      "gatewayRssBytes": 1019052032,
+      "heapUsedBytes": 792567688,
+      "externalBytes": 36651501,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 813686460,
+      "clientReadBytes": 754118440,
+      "gapBytes": 59568020,
+      "clientErrors": 0
+    },
+    {
+      "tSeconds": 60.2,
+      "gatewayRssBytes": 520880128,
+      "heapUsedBytes": 836061128,
+      "externalBytes": 59884177,
+      "activeStreams": 20,
+      "upstreamWrittenBytes": 837325342,
+      "clientReadBytes": 780332840,
+      "gapBytes": 56992502,
+      "clientErrors": 0
+    }
+  ],
+  "afterDisconnect": {
+    "gatewayRssBytes": 527663104,
+    "heapUsedBytes": 825930696,
+    "externalBytes": 53506672,
+    "activeStreams": 0,
+    "upstreamWrittenBytes": 837325342,
+    "clientReadBytes": 0,
+    "gapBytes": 837325342,
+    "clientErrors": 0
+  },
+  "upstreamStats": {
+    "requests": 20,
+    "streams": 20,
+    "bytesWritten": 837325342,
+    "aborted": 20
+  },
+  "fastReader": {
+    "bytes": 107765074,
+    "seconds": 0.93,
+    "mibPerSecond": 110.4,
+    "endedWithDone": true
+  },
+  "summary": {
+    "clientReadMiB": 744.2,
+    "upstreamWrittenMiB": 798.5,
+    "gapMiB": {
+      "mid": 58.2,
+      "end": 54.4
+    },
+    "gatewayRssMiB": {
+      "baseline": 112.4,
+      "max": 971.8,
+      "afterDisconnect": 503.2
+    },
+    "gatewayHeapUsedMiB": {
+      "baseline": 30.8,
+      "max": 797.3
+    },
+    "activeStreamsAfterDisconnect": 0,
+    "upstreamStreamsAborted": 20,
+    "gatewayHeapGrowthPerMiBDelivered": 1.03
+  },
+  "backpressureHolds": true,
+  "disconnectCleansUp": true,
+  "memoryBoundedIndependentOfStreamLength": false,
+  "correct": true
+}

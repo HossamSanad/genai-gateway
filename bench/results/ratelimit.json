@@ -1,0 +1,389 @@
+{
+  "command": "npm run bench -- ratelimit",
+  "startedAt": "2026-12-04T00:29:55.884Z",
+  "durationSeconds": 139,
+  "loadAverage": {
+    "before": [3.51, 3.83, 4.2],
+    "after": [4.47, 3.94, 4.17]
+  },
+  "machine": {
+    "cpu": "Apple M5",
+    "logicalCpus": 10,
+    "performanceCores": "4",
+    "efficiencyCores": "6",
+    "memoryGiB": 16,
+    "os": "macOS 26.7.3",
+    "node": "v22.22.1",
+    "somaxconn": "128",
+    "gitCommit": "148021b"
+  },
+  "scenario": "ratelimit",
+  "redisVersion": "Redis server v=8.2.0 sha=00000000:1 malloc=libc bits=64 build=106885bfa9e53f17",
+  "latency": {
+    "rows": [
+      {
+        "concurrency": 1,
+        "memory": {
+          "rps": 4360,
+          "p50": 0.21,
+          "p95": 0.24,
+          "p99": 0.69,
+          "p50Range": [0.21, 0.21]
+        },
+        "redis": {
+          "rps": 2315,
+          "p50": 0.41,
+          "p95": 0.45,
+          "p99": 0.9,
+          "p50Range": [0.41, 0.42]
+        },
+        "addedByRedisMs": {
+          "p50": 0.2,
+          "p95": 0.21,
+          "p99": 0.21
+        }
+      },
+      {
+        "concurrency": 32,
+        "memory": {
+          "rps": 8177,
+          "p50": 3.63,
+          "p95": 4.88,
+          "p99": 7.84,
+          "p50Range": [3.61, 3.67]
+        },
+        "redis": {
+          "rps": 4820,
+          "p50": 5.78,
+          "p95": 7.77,
+          "p99": 11.29,
+          "p50Range": [5.48, 6.78]
+        },
+        "addedByRedisMs": {
+          "p50": 2.15,
+          "p95": 2.89,
+          "p99": 3.45
+        }
+      }
+    ],
+    "redisStoreErrors": 12,
+    "runs": [
+      {
+        "store": "memory",
+        "repeat": 0,
+        "concurrency": 1,
+        "threads": 1,
+        "durationMs": 8000,
+        "requests": 34456,
+        "totalIncludingWarmup": 40489,
+        "rps": 4307,
+        "latencyMs": {
+          "n": 34456,
+          "mean": 0.23,
+          "p50": 0.21,
+          "p95": 0.25,
+          "p99": 0.72,
+          "max": 5.58
+        },
+        "statuses": {
+          "200": 40489
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "redis",
+        "repeat": 0,
+        "concurrency": 1,
+        "threads": 1,
+        "durationMs": 8000,
+        "requests": 17783,
+        "totalIncludingWarmup": 20850,
+        "rps": 2223,
+        "latencyMs": {
+          "n": 17783,
+          "mean": 0.44,
+          "p50": 0.42,
+          "p95": 0.54,
+          "p99": 1.07,
+          "max": 5.27
+        },
+        "statuses": {
+          "200": 20850
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "memory",
+        "repeat": 1,
+        "concurrency": 1,
+        "threads": 1,
+        "durationMs": 8000,
+        "requests": 35597,
+        "totalIncludingWarmup": 43247,
+        "rps": 4450,
+        "latencyMs": {
+          "n": 35597,
+          "mean": 0.22,
+          "p50": 0.21,
+          "p95": 0.23,
+          "p99": 0.69,
+          "max": 6.18
+        },
+        "statuses": {
+          "200": 43247
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "redis",
+        "repeat": 1,
+        "concurrency": 1,
+        "threads": 1,
+        "durationMs": 8000,
+        "requests": 18698,
+        "totalIncludingWarmup": 22741,
+        "rps": 2337,
+        "latencyMs": {
+          "n": 18698,
+          "mean": 0.42,
+          "p50": 0.41,
+          "p95": 0.44,
+          "p99": 0.9,
+          "max": 6.03
+        },
+        "statuses": {
+          "200": 22741
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "memory",
+        "repeat": 2,
+        "concurrency": 1,
+        "threads": 1,
+        "durationMs": 8000,
+        "requests": 34883,
+        "totalIncludingWarmup": 42577,
+        "rps": 4360,
+        "latencyMs": {
+          "n": 34883,
+          "mean": 0.23,
+          "p50": 0.21,
+          "p95": 0.24,
+          "p99": 0.68,
+          "max": 1.98
+        },
+        "statuses": {
+          "200": 42577
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "redis",
+        "repeat": 2,
+        "concurrency": 1,
+        "threads": 1,
+        "durationMs": 8000,
+        "requests": 18522,
+        "totalIncludingWarmup": 22567,
+        "rps": 2315,
+        "latencyMs": {
+          "n": 18522,
+          "mean": 0.43,
+          "p50": 0.41,
+          "p95": 0.45,
+          "p99": 0.88,
+          "max": 2.03
+        },
+        "statuses": {
+          "200": 22567
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "memory",
+        "repeat": 0,
+        "concurrency": 32,
+        "threads": 4,
+        "durationMs": 8000,
+        "requests": 65875,
+        "totalIncludingWarmup": 82219,
+        "rps": 8234,
+        "latencyMs": {
+          "n": 65875,
+          "mean": 3.88,
+          "p50": 3.61,
+          "p95": 4.45,
+          "p99": 6.01,
+          "max": 12.36
+        },
+        "statuses": {
+          "200": 82219
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "redis",
+        "repeat": 0,
+        "concurrency": 32,
+        "threads": 4,
+        "durationMs": 8000,
+        "requests": 46428,
+        "totalIncludingWarmup": 57510,
+        "rps": 5804,
+        "latencyMs": {
+          "n": 46428,
+          "mean": 5.51,
+          "p50": 5.48,
+          "p95": 6.64,
+          "p99": 8.89,
+          "max": 15.43
+        },
+        "statuses": {
+          "200": 57510
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "memory",
+        "repeat": 1,
+        "concurrency": 32,
+        "threads": 4,
+        "durationMs": 8000,
+        "requests": 64124,
+        "totalIncludingWarmup": 78037,
+        "rps": 8016,
+        "latencyMs": {
+          "n": 64124,
+          "mean": 3.99,
+          "p50": 3.67,
+          "p95": 4.96,
+          "p99": 9.52,
+          "max": 29.51
+        },
+        "statuses": {
+          "200": 78037
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "redis",
+        "repeat": 1,
+        "concurrency": 32,
+        "threads": 4,
+        "durationMs": 8000,
+        "requests": 32922,
+        "totalIncludingWarmup": 43030,
+        "rps": 4115,
+        "latencyMs": {
+          "n": 32922,
+          "mean": 7.76,
+          "p50": 6.78,
+          "p95": 13.33,
+          "p99": 20.13,
+          "max": 54.94
+        },
+        "statuses": {
+          "200": 43030
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "memory",
+        "repeat": 2,
+        "concurrency": 32,
+        "threads": 4,
+        "durationMs": 8000,
+        "requests": 65419,
+        "totalIncludingWarmup": 79498,
+        "rps": 8177,
+        "latencyMs": {
+          "n": 65419,
+          "mean": 3.91,
+          "p50": 3.63,
+          "p95": 4.88,
+          "p99": 7.84,
+          "max": 13.06
+        },
+        "statuses": {
+          "200": 79498
+        },
+        "errors": {},
+        "mismatches": 0
+      },
+      {
+        "store": "redis",
+        "repeat": 2,
+        "concurrency": 32,
+        "threads": 4,
+        "durationMs": 8000,
+        "requests": 38559,
+        "totalIncludingWarmup": 48842,
+        "rps": 4820,
+        "latencyMs": {
+          "n": 38559,
+          "mean": 6.63,
+          "p50": 5.78,
+          "p95": 7.77,
+          "p99": 11.29,
+          "max": 771.57
+        },
+        "statuses": {
+          "200": 48842
+        },
+        "errors": {},
+        "mismatches": 0
+      }
+    ]
+  },
+  "rateLimit": {
+    "redis": {
+      "store": "redis",
+      "processes": 2,
+      "requestsPerMinute": 120,
+      "spanSeconds": 6.08,
+      "budget": 132,
+      "admittedPerProcess": [58, 73],
+      "rejectedPerProcess": [67916, 68115],
+      "otherPerProcess": [0, 0],
+      "totalAdmitted": 131,
+      "withinBudget": true
+    },
+    "memory": {
+      "store": "memory",
+      "processes": 2,
+      "requestsPerMinute": 120,
+      "spanSeconds": 6.07,
+      "budget": 132,
+      "admittedPerProcess": [131, 131],
+      "rejectedPerProcess": [105498, 106723],
+      "otherPerProcess": [0, 0],
+      "totalAdmitted": 262,
+      "withinBudget": false
+    }
+  },
+  "quota": {
+    "processes": 2,
+    "tokensPerDay": 50000,
+    "requestUsageTokens": 253,
+    "reservationTokens": "prompt estimate + max_tokens (256)",
+    "admitted": 198,
+    "rejected": 64570,
+    "redisCounter": 50094,
+    "counterEqualsSumOfUsage": true,
+    "overshootTokens": 94,
+    "bound": 253,
+    "withinBound": true
+  },
+  "correct": true
+}
