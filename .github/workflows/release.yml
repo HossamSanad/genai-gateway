@@ -2,9 +2,14 @@ name: Release
 
 # Push a version tag (v1.2.3, or v1.2.3-rc.1 for a pre-release) on a commit that passed CI:
 #   git tag -s v0.1.0 -m v0.1.0 && git push origin v0.1.0
+#
+# Dry run: start the workflow by hand (Actions > Release > Run workflow) on any branch. The verify
+# job then builds both architectures, smoke-tests and scans exactly as for a release; the publish
+# job runs for tags only, so nothing is pushed, signed, attested or released.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+  workflow_dispatch:
 
 permissions: {}
 
@@ -15,42 +20,48 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  # GHCR requires lowercase repository names.
+  # GHCR requires lowercase repository names (the GitHub owner is "HossamSanad").
   IMAGE_NAME: ghcr.io/hossamsanad/genai-gateway
   TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
 jobs:
-  release:
-    name: Build, sign, attest, publish
+  # Everything that can fail before publishing, with a read-only token: the amd64 image must pass
+  # the same smoke test and vulnerability scan as in CI, and both architectures must build. The
+  # Dockerfile compiles and installs on the runner's own platform and only assembles the runtime
+  # stage per architecture (no native modules), so arm64 needs no emulation.
+  verify:
+    name: Build and verify (amd64 + arm64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    environment: release
+    timeout-minutes: 30
     permissions:
-      contents: write # create the GitHub Release
-      packages: write # push to GHCR
-      id-token: write # keyless signing (cosign) and attestations: OIDC token for Sigstore
-      attestations: write # store build provenance / SBOM attestations
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      created: ${{ steps.version.outputs.created }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Version from tag
+      # v0.1.0 -> 0.1.0. A dry run (not a tag) uses the committed version with a -dryrun suffix.
+      - name: Version
         id: version
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
           committed=$(node -p 'require("./packages/gateway/package.json").version')
-          if [[ "$committed" != "$version" ]]; then
-            echo "::warning::tag $GITHUB_REF_NAME differs from packages/gateway/package.json ($committed); the image reports $version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ "$committed" != "$version" ]]; then
+              echo "::warning::tag $GITHUB_REF_NAME differs from packages/gateway/package.json ($committed); the image reports $version"
+            fi
+          else
+            version="${committed}-dryrun.${GITHUB_SHA::7}"
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "created=$(git log -1 --format=%cI)" >> "$GITHUB_OUTPUT"
+          echo "Version: $version" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # Gate before anything is published: the amd64 image must pass the same smoke test and
-      # vulnerability scan as in CI.
       - name: Build (amd64, local) for verification
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -63,8 +74,8 @@ jobs:
             GIT_COMMIT=${{ github.sha }}
             VERSION=${{ steps.version.outputs.version }}
             BUILD_DATE=${{ steps.version.outputs.created }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,scope=release,mode=max
       - name: Smoke test
         env:
           EXPECTED_REVISION: ${{ github.sha }}
@@ -74,6 +85,45 @@ jobs:
           docker save genai-gateway:release-candidate -o "$RUNNER_TEMP/image.tar"
           docker run --rm -v "$RUNNER_TEMP:/scan" "$TRIVY_IMAGE" image --input /scan/image.tar \
             --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+
+      # Both platforms, nothing exported: proves the arm64 image builds before anything is
+      # published, and leaves its layers in the cache for the publish job.
+      - name: Build (amd64 + arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: false
+          platforms: linux/amd64,linux/arm64
+          outputs: type=cacheonly
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+            VERSION=${{ steps.version.outputs.version }}
+            BUILD_DATE=${{ steps.version.outputs.created }}
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,scope=release,mode=max
+
+  publish:
+    name: Publish, sign, attest, release
+    needs: [verify]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Created automatically, without protection rules, the first time a job refers to it; add
+    # required reviewers or a tag rule in the repository settings to gate releases.
+    environment: release
+    permissions:
+      contents: write # create the GitHub Release
+      packages: write # push to GHCR
+      id-token: write # keyless signing (cosign) and attestations: OIDC token for Sigstore
+      attestations: write # store build provenance / SBOM attestations
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -87,16 +137,20 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_NAME }}
-          # 1.2.3, 1.2 and 1 for releases (no bare major tag while on 0.x); pre-releases only get their
-          # full version.
+          # v0.1.0 -> 0.1.0 and 0.1 (no bare major tag while on 0.x), plus latest. Pre-releases
+          # (v0.2.0-rc.1) get their full version only, and never latest. latest follows the most
+          # recently published stable tag, so publish patch releases of an older line with care.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+          flavor: |
+            latest=auto
           labels: |
             org.opencontainers.image.title=genai-gateway
             org.opencontainers.image.description=Self-hosted multi-provider LLM gateway
 
+      # Same inputs as the verify job, so every layer comes from its cache.
       - name: Build and push (amd64 + arm64)
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -109,20 +163,19 @@ jobs:
           annotations: ${{ steps.meta.outputs.annotations }}
           build-args: |
             GIT_COMMIT=${{ github.sha }}
-            VERSION=${{ steps.version.outputs.version }}
-            BUILD_DATE=${{ steps.version.outputs.created }}
+            VERSION=${{ env.VERSION }}
+            BUILD_DATE=${{ needs.verify.outputs.created }}
           # BuildKit's own SLSA provenance and SBOM, attached to the image index.
           provenance: mode=max
           sbom: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=release
 
       - name: SBOM (SPDX) of the published image
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
           format: spdx-json
-          output-file: ${{ runner.temp }}/genai-gateway-${{ steps.version.outputs.version }}.spdx.json
+          output-file: ${{ runner.temp }}/genai-gateway-${{ env.VERSION }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
 
@@ -141,31 +194,39 @@ jobs:
         with:
           subject-name: ${{ env.IMAGE_NAME }}
           subject-digest: ${{ steps.build.outputs.digest }}
-          sbom-path: ${{ runner.temp }}/genai-gateway-${{ steps.version.outputs.version }}.spdx.json
+          sbom-path: ${{ runner.temp }}/genai-gateway-${{ env.VERSION }}.spdx.json
           push-to-registry: true
           create-storage-record: false
 
       # Keyless signature: the certificate binds the signature to this workflow at this tag
       # through GitHub's OIDC identity; no key to store or leak. Signed by digest, never by tag.
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign v3.1.5)
       - name: Sign image
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
-      - name: Verify signature
+      # The same checks a consumer runs (deploy/README.md), so a release that cannot be verified
+      # fails here instead of being published.
+      - name: Verify signature and attestations
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           cosign verify "${IMAGE_NAME}@${DIGEST}" \
             --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
-          echo "signature verified for ${IMAGE_NAME}@${DIGEST}"
+          gh attestation verify "oci://${IMAGE_NAME}@${DIGEST}" -R "$GITHUB_REPOSITORY" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" > /dev/null
+          # actions/attest derives the SBOM predicate type from the document's spdxVersion.
+          spdx=$(jq -r '.spdxVersion' "$RUNNER_TEMP/genai-gateway-${VERSION}.spdx.json")
+          gh attestation verify "oci://${IMAGE_NAME}@${DIGEST}" -R "$GITHUB_REPOSITORY" \
+            --predicate-type "https://spdx.dev/Document/v${spdx#SPDX-}" > /dev/null
+          echo "signature, provenance and SBOM attestations verified for ${IMAGE_NAME}@${DIGEST}"
 
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ steps.build.outputs.digest }}
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           notes="$RUNNER_TEMP/notes.md"
@@ -178,7 +239,7 @@ jobs:
           ${IMAGE_NAME}@${DIGEST}
           \`\`\`
 
-          Verify before deploying:
+          Verify before deploying (cosign v3):
 
           \`\`\`sh
           cosign verify ${IMAGE_NAME}@${DIGEST} \\
