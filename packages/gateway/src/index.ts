@@ -2,6 +2,7 @@ import { buildAdminApp, buildApp } from './app.js';
 import { ConfigError, DEFAULT_CONFIG_PATH, loadConfig } from './config/index.js';
 import { buildDeps } from './container.js';
 import { createLogger } from './observability/index.js';
+import { GracefulShutdown } from './shutdown.js';
 
 async function main(): Promise<void> {
   const logger = createLogger({ level: process.env.LOG_LEVEL ?? 'info' });
@@ -19,7 +20,7 @@ async function main(): Promise<void> {
   }
 
   await deps.start();
-  const { host, port, adminPort, adminHost, shutdownGraceMs } = deps.config.server;
+  const { host, port, adminPort, adminHost, shutdownDelayMs, shutdownGraceMs } = deps.config.server;
   const app = buildApp(deps);
   const admin = adminPort === undefined ? undefined : buildAdminApp(deps);
   await app.listen({ host, port });
@@ -27,40 +28,21 @@ async function main(): Promise<void> {
     await admin.listen({ host: adminHost ?? host, port: adminPort });
   }
 
-  let shuttingDown = false;
-  const shutdown = (signal: NodeJS.Signals): void => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    logger.info({ signal }, 'shutting down: draining in-flight requests');
-    deps.readiness.startDraining();
-
-    const forceExit = setTimeout(() => {
-      logger.warn({ shutdownGraceMs }, 'grace period elapsed; exiting with requests in flight');
-      process.exit(1);
-    }, shutdownGraceMs);
-    forceExit.unref();
-
-    // close() stops accepting connections and resolves once in-flight requests have finished.
-    // The admin listener closes last so probes keep seeing "shutting_down" while traffic drains;
-    // then the limit store connection closes and buffered spans are flushed.
-    const close = async (): Promise<void> => {
-      await app.close();
-      await admin?.close();
-      await deps.close();
-    };
-    close().then(
-      () => {
-        logger.info('shutdown complete');
-        process.exit(0);
-      },
-      (error: unknown) => {
-        logger.error({ err: error }, 'error during shutdown');
-        process.exit(1);
-      },
-    );
-  };
-  process.once('SIGTERM', shutdown);
-  process.once('SIGINT', shutdown);
+  const shutdown = new GracefulShutdown({
+    app,
+    admin,
+    lifecycle: deps.lifecycle,
+    clock: deps.clock,
+    logger,
+    delayMs: shutdownDelayMs,
+    graceMs: shutdownGraceMs,
+    closeDeps: () => deps.close(),
+    exit: (code) => process.exit(code),
+  });
+  // `on`, not `once`: a second signal reaches the handler, which then exits immediately.
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.on(signal, (received) => void shutdown.onSignal(received));
+  }
 }
 
 main().catch((error: unknown) => {

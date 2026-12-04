@@ -1,9 +1,11 @@
 /**
  * Contract tests: the SDK against the real gateway, listening on loopback.
  */
+import { ERROR_CODES as SERVER_ERROR_CODES } from '@genai-gateway/server/src/errors.js';
 import { GuardedQuotaStore, StoreErrorReporter } from '@genai-gateway/server/src/limits/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  ERROR_CODES,
   GatewayAbortError,
   GatewayApiError,
   GatewayClient,
@@ -290,6 +292,27 @@ describe('error codes', () => {
     const error = await pending;
     expect(error).toMatchObject({ status: 503, code: 'limits_unavailable', retryAfterMs: 1000 });
     expect(error.attempts).toBe(3);
+  });
+});
+
+describe('error code table', () => {
+  it('lists exactly the codes, statuses and types the gateway can send', () => {
+    expect(ERROR_CODES).toEqual(SERVER_ERROR_CODES);
+  });
+
+  it('maps shutting_down from a replica whose listener is draining', async () => {
+    const { client } = await setup(
+      { maxRetries: 0 },
+      {
+        customize: (deps) => {
+          deps.lifecycle.beginShutdown();
+          deps.lifecycle.beginDrain();
+          return deps;
+        },
+      },
+    );
+    const error = await apiError(client.models.list());
+    expect(error).toMatchObject({ status: 503, code: 'shutting_down', type: 'api_error' });
   });
 });
 

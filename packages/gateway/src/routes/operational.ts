@@ -5,6 +5,11 @@ declare module 'fastify' {
   interface FastifyContextConfig {
     /** `false` for routes that get no trace span (probes and scrapes would only add noise). */
     traced?: boolean;
+    /**
+     * `true` for probes and `/metrics`: they are not counted as requests in flight, so a scrape
+     * does not report itself and the shutdown drain does not wait for them.
+     */
+    operational?: boolean;
   }
 }
 
@@ -13,7 +18,7 @@ declare module 'fastify' {
  * `server.adminPort` they are served on a separate listener.
  */
 export function operationalRoutes(deps: GatewayDeps) {
-  const config = { traced: false };
+  const config = { traced: false, operational: true };
   return (app: FastifyInstance, _options: unknown, done: () => void): void => {
     app.get('/healthz', { config }, (_request, reply) => reply.send({ status: 'ok' }));
 

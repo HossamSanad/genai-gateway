@@ -1,6 +1,7 @@
 import Fastify, { LogController, type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { createAuthHook } from './auth/index.js';
 import type { GatewayDeps } from './container.js';
+import { GatewayError } from './errors.js';
 import { chatCompletionsRoute } from './routes/chat-completions.js';
 import { registerErrorHandling } from './routes/error-handler.js';
 import { generateRequestId, registerLifecycleHooks } from './routes/hooks.js';
@@ -33,7 +34,9 @@ function createServer(deps: GatewayDeps): FastifyInstance {
       disableRequestLogging: true,
       requestIdLogLabel: 'requestId',
     }),
-    return503OnClosing: true,
+    // Requests that arrive on an open connection while the listener drains are refused by the
+    // gateway's own hook (buildApp), with the error envelope and x-request-id.
+    return503OnClosing: false,
   });
 
   // JSON only: without this, text/plain bodies would reach validation as strings.
@@ -57,6 +60,19 @@ function createServer(deps: GatewayDeps): FastifyInstance {
  */
 export function buildApp(deps: GatewayDeps): FastifyInstance {
   const app = createServer(deps);
+  // After the shutdown delay the listener is closed; a request that still arrives on an open
+  // keep-alive connection is not started, so the client can retry it elsewhere at no cost.
+  app.addHook('onRequest', (_request, _reply, done) => {
+    if (!deps.lifecycle.draining) {
+      done();
+      return;
+    }
+    done(
+      new GatewayError('shutting_down', 'This replica is shutting down; retry the request.', {
+        headers: { connection: 'close' },
+      }),
+    );
+  });
   if (deps.config.server.adminPort === undefined) {
     void app.register(operationalRoutes(deps));
   }

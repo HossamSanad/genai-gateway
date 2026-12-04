@@ -76,7 +76,10 @@ export function registerLifecycleHooks(app: FastifyInstance, deps: GatewayDeps):
     const ctx = request.gateway;
     if (!ctx || ctx.completed) return;
     ctx.completed = true;
-    deps.metrics.adjustRequestsInFlight(-1);
+    if (ctx.countedInFlight) {
+      deps.metrics.adjustRequestsInFlight(-1);
+      deps.lifecycle.requestFinished();
+    }
     const durationMs = deps.clock.now() - ctx.startedAt;
 
     deps.metrics.observeHttpRequest(
@@ -129,8 +132,12 @@ export function registerLifecycleHooks(app: FastifyInstance, deps: GatewayDeps):
       },
       { kind: 'server', incoming: request.headers },
     );
-    request.gateway = { startedAt: deps.clock.now(), span, completed: false };
-    deps.metrics.adjustRequestsInFlight(1);
+    const countedInFlight = request.routeOptions.config.operational !== true;
+    request.gateway = { startedAt: deps.clock.now(), span, countedInFlight, completed: false };
+    if (countedInFlight) {
+      deps.metrics.adjustRequestsInFlight(1);
+      deps.lifecycle.requestStarted();
+    }
     reply.raw.once('close', () => {
       if (reply.raw.writableFinished) return;
       const accounted = request.gateway?.accounted;
@@ -158,6 +165,32 @@ export function registerLifecycleHooks(app: FastifyInstance, deps: GatewayDeps):
 
   app.addHook('onResponse', (request, reply, done) => {
     complete(request, reply.statusCode);
+    done();
+  });
+
+  registerDrainHooks(app, deps);
+}
+
+/**
+ * Connection handling during shutdown (see `ServerLifecycle`). From the stop signal on, every
+ * response that has not started yet carries `connection: close`, so keep-alive clients move to
+ * another replica. Once the listener is closed, a connection whose response had already started
+ * (a stream begun before the signal) would otherwise stay open as an idle keep-alive connection
+ * until `keepAliveTimeoutMs`, holding the drain open; it is closed as soon as it becomes idle.
+ */
+function registerDrainHooks(app: FastifyInstance, deps: GatewayDeps): void {
+  app.addHook('onSend', (_request, reply, payload, done) => {
+    if (deps.lifecycle.stopping && !reply.raw.headersSent) void reply.header('connection', 'close');
+    done(null, payload);
+  });
+
+  app.addHook('onResponse', (_request, _reply, done) => {
+    // `listening` is false only on the listener being drained, not on the admin listener.
+    if (deps.lifecycle.draining && !app.server.listening) {
+      setImmediate(() => {
+        app.server.closeIdleConnections();
+      });
+    }
     done();
   });
 }

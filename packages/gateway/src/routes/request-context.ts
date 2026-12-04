@@ -7,6 +7,8 @@ import type { Span } from '../observability/index.js';
 export interface RequestContext {
   startedAt: number;
   span: Span;
+  /** Counted in `gateway_http_requests_in_flight` (every route except probes and scrapes). */
+  countedInFlight: boolean;
   /** Model alias, once it has been authorized (never an unknown, client-chosen string). */
   model?: string;
   provider?: string;

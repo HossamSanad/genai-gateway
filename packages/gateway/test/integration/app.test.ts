@@ -45,13 +45,41 @@ describe('operational routes', () => {
     expect(ready.json()).toEqual({ status: 'ready', checks: {} });
   });
 
-  it('reports not ready while draining, but stays live', async () => {
+  it('reports not ready from the stop signal on, but stays live and keeps serving', async () => {
     gateway = createTestGateway();
-    gateway.deps.readiness.startDraining();
+    gateway.deps.lifecycle.beginShutdown();
     const ready = await gateway.app.inject({ url: '/readyz' });
     expect(ready.statusCode).toBe(503);
     expect(ready.json()).toEqual({ status: 'shutting_down', checks: {} });
     expect((await gateway.app.inject({ url: '/healthz' })).statusCode).toBe(200);
+    const models = await gateway.app.inject({ url: '/v1/models', headers: auth() });
+    expect(models.statusCode).toBe(200);
+    // Keep-alive clients are moved off this replica.
+    expect(models.headers.connection).toBe('close');
+  });
+
+  it('refuses requests with shutting_down once the listener drains', async () => {
+    gateway = createTestGateway();
+    gateway.deps.lifecycle.beginShutdown();
+    gateway.deps.lifecycle.beginDrain();
+    const res = await gateway.app.inject({
+      url: '/v1/models',
+      headers: { ...auth(), 'x-request-id': 'drain-1' },
+    });
+    expect(res.statusCode).toBe(503);
+    expect(res.headers.connection).toBe('close');
+    expect(res.headers['x-request-id']).toBe('drain-1');
+    expect(res.json()).toEqual({
+      error: {
+        type: 'api_error',
+        code: 'shutting_down',
+        message: 'This replica is shutting down; retry the request.',
+        request_id: 'drain-1',
+      },
+    });
+    expect(gateway.logs.find((l) => l.msg === 'request refused')).toMatchObject({
+      code: 'shutting_down',
+    });
   });
 
   it('exposes Prometheus metrics, labelled by route template', async () => {

@@ -55,6 +55,7 @@ describe('config', () => {
       requestTimeoutMs: 30_000,
       keepAliveTimeoutMs: 5_000,
       socketIdleTimeoutMs: 120_000,
+      shutdownDelayMs: 1_000,
       shutdownGraceMs: 10_000,
     });
     expect(config.limits).toEqual({

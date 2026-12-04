@@ -61,6 +61,13 @@ const serverSchema = z.strictObject({
    * (e.g. waiting for a non-streamed upstream reply).
    */
   socketIdleTimeoutMs: int(1).default(120_000),
+  /**
+   * After SIGTERM/SIGINT, how long the listener keeps accepting and serving while `/readyz`
+   * already answers 503: the time a load balancer needs to stop routing here. Then the drain
+   * starts. See docs/runbook.md for how it adds up with a Kubernetes preStop sleep.
+   */
+  shutdownDelayMs: int(0).default(1_000),
+  /** How long the drain may take once the listener has closed; then the process exits 1. */
   shutdownGraceMs: int(0).default(10_000),
 });
 

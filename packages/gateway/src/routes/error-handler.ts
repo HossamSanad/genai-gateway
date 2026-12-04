@@ -73,11 +73,14 @@ export function registerErrorHandling(app: FastifyInstance, deps: GatewayDeps): 
     const cause = gatewayError.cause;
     if (gatewayError.code === 'internal_error') {
       request.log.error({ err: cause instanceof Error ? cause : error }, 'request failed');
-    } else if (status >= 500) {
+    } else if (gatewayError.type === 'upstream_error') {
       request.log.warn(
         { code: gatewayError.code, upstreamFailures: Array.isArray(cause) ? cause : undefined },
         'upstream request failed',
       );
+    } else if (status >= 500) {
+      // limits_unavailable, shutting_down: refused by the gateway itself, not by an upstream.
+      request.log.warn({ code: gatewayError.code }, 'request refused');
     } else {
       request.log.debug({ code: gatewayError.code }, 'request rejected');
     }

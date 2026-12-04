@@ -32,6 +32,7 @@ import {
 } from './pipeline/index.js';
 import { createProviderRegistry } from './providers/index.js';
 import { ModelRouter, type Router } from './routing/index.js';
+import { ServerLifecycle } from './shutdown.js';
 
 /** A dependency that must be healthy before this replica takes traffic. */
 export interface ReadinessCheck {
@@ -47,10 +48,14 @@ export interface ReadinessReport {
   checks: Record<string, string>;
 }
 
-/** Readiness: flipped at shutdown so load balancers stop routing here, and gated by checks. */
+/**
+ * Readiness: `shutting_down` from the stop signal on (see `ServerLifecycle`), so load balancers
+ * stop routing here, and otherwise gated by checks.
+ */
 export class Readiness {
-  private draining = false;
   private readonly checks: ReadinessCheck[] = [];
+
+  constructor(private readonly lifecycle: ServerLifecycle) {}
 
   get ready(): boolean {
     return this.report().status === 'ready';
@@ -60,13 +65,9 @@ export class Readiness {
     this.checks.push(check);
   }
 
-  startDraining(): void {
-    this.draining = true;
-  }
-
   report(): ReadinessReport {
     const checks = Object.fromEntries(this.checks.map((c) => [c.name, c.state()]));
-    if (this.draining) return { status: 'shutting_down', checks };
+    if (this.lifecycle.stopping) return { status: 'shutting_down', checks };
     return { status: this.checks.every((c) => c.ready()) ? 'ready' : 'starting', checks };
   }
 }
@@ -84,6 +85,8 @@ export interface GatewayDeps {
   pipeline: Pipeline;
   router: Router;
   readiness: Readiness;
+  /** Shutdown phase, shared by readiness, the request hooks and the shutdown sequence. */
+  lifecycle: ServerLifecycle;
   /** Opens connections (the limit store). Never throws: an unreachable store is retried. */
   start(): Promise<void>;
   /** Closes connections and flushes buffered telemetry. Called after the server has closed. */
@@ -180,7 +183,8 @@ export function buildDeps(config: GatewayConfig, options: BuildDepsOptions = {})
   );
 
   const limits = createLimits(config, { env, clock, metrics, logger });
-  const readiness = new Readiness();
+  const lifecycle = new ServerLifecycle();
+  const readiness = new Readiness(lifecycle);
   const connection = limits.connection;
   if (connection) {
     // Gate only on "reachable once since start": that stops a rollout whose new replicas cannot
@@ -213,6 +217,7 @@ export function buildDeps(config: GatewayConfig, options: BuildDepsOptions = {})
       tracer,
     }),
     readiness,
+    lifecycle,
     start: async () => {
       if (connection && !(await connection.connect())) {
         logger.warn('limit store unreachable at startup; retrying in the background');
