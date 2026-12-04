@@ -139,7 +139,7 @@ two replicas with Redis, Prometheus, Grafana and Jaeger.
 flowchart TD
     client(["Client or SDK"]) -->|"POST /v1/chat/completions"| auth
     subgraph gateway ["genai-gateway"]
-        auth["Authenticate API key, resolve tenant"] --> validate["Validate body, authorize model alias"]
+        auth["Authenticate API key, resolve tenant"] --> validate["Validate body, authorise model alias"]
         validate --> limits["Rate limit, reserve quota estimate"]
         limits --> inbound["Input pipeline: templating, PII masking, input filter"]
         inbound --> router["Router: targets of the alias, circuit breaker, timeout, retry, fallback"]
@@ -243,8 +243,8 @@ the costs of the choice and the alternatives rejected.
 - **Rule-based safety.** PII detection covers four entity types with regular expressions and
   checksums; the content filter is operator regexes with no complexity check. A model-based
   classifier would sit behind the same pipeline interface.
-- **Token estimates.** When a provider reports no usage, the gateway's own tokenizer estimates it;
-  it does not match provider tokenizers exactly.
+- **Token estimates.** When a provider reports no usage, the gateway's own tokeniser estimates it;
+  it does not match provider tokenisers exactly.
 - **Single Redis endpoint.** One connection from a URL; no Sentinel or Cluster support.
 - **Static configuration.** Tenants, keys and limits are read at startup; changing them is a
   restart (a rolling one in Kubernetes, triggered by the hashed ConfigMap).
