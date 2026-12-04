@@ -18,11 +18,17 @@
 # surface. It runs as UID/GID 65532 ("nonroot") by default. Alternatives considered: node:22-slim
 # (ships a shell, apt and npm, a few hundred more packages to patch) and Chainguard's node image
 # (comparable, but only the latest tag is freely pullable, so pinning a Node 22 line is harder).
-# The build stages use the matching Debian release (trixie) so any native addon would link against
-# the same glibc; the server has none today.
+# The build stages use the matching Debian release (trixie).
+#
+# Multi-platform builds: the build stages run on the BUILDER's platform ($BUILDPLATFORM) and only
+# the runtime stage, which has no RUN step, is per target platform. Compiled JavaScript and a
+# dependency tree without native addons are the same on every architecture, so an arm64 image is
+# assembled from the same files as the amd64 one without emulating `npm ci` under QEMU. The
+# prod-deps stage fails the build if a native addon ever appears, because it would be built for
+# the wrong architecture.
 
 # Images are written out in FROM lines (not ARGs) so Dependabot can see and bump them.
-FROM node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS node-build
+FROM --platform=$BUILDPLATFORM node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS node-build
 
 # --- manifests: every workspace's package.json and nothing else ------------------------------------
 # `npm ci` needs every workspace listed in the lockfile to be present, so all manifests are copied
@@ -63,7 +69,12 @@ COPY --from=manifests /src/packages ./packages
 # root's) dependencies never reach the image; --omit=dev drops vitest, typescript and friends.
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --omit=dev --ignore-scripts --workspace @genai-gateway/server \
- && rm -rf node_modules/.bin node_modules/.package-lock.json
+ && rm -rf node_modules/.bin node_modules/.package-lock.json \
+ && native=$(find node_modules \( -name '*.node' -o -name binding.gyp \) -print) \
+ && if [ -n "$native" ]; then \
+      echo "native addons would be built for the wrong platform (see the header):" >&2; \
+      echo "$native" >&2; exit 1; \
+    fi
 
 # --- runtime ---------------------------------------------------------------------------------------
 FROM gcr.io/distroless/nodejs22-debian13:nonroot@sha256:c73ddeb03e1dc2d579aa111c83d6699c6b8b487e35c0c631d4a3a20229fc25ee AS runtime
