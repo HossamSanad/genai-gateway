@@ -1,7 +1,8 @@
 # Gateway configuration for the Kubernetes base (used as-is by overlays/dev; overlays/prod replaces
 # it). Mock providers only, limits shared through Redis (REDIS_URL from the Secret).
 #
-# Demo key (development clusters only): gk_demo_local_development_only, tenant "demo".
+# Demo keys (development clusters only): gk_demo_local_development_only (tenant "demo") and
+# gk_limited_local_development_only (tenant "limited": 10 requests/minute).
 
 server:
   host: 0.0.0.0
@@ -48,6 +49,14 @@ tenants:
     allowedModels: ['default', 'resilient']
     rateLimit: { requestsPerMinute: 600 }
     quota: { tokensPerDay: 1000000 }
+  # A small budget that is easy to exhaust: shows that the replicas share one limit through Redis
+  # (deploy/k8s/e2e/e2e.sh sends 14 requests and expects exactly 10 to pass).
+  - id: limited
+    name: Small tenant
+    apiKeyHashes: ['a3249e3485810e72bc1c207e0318e498de72411e880cf0e3ce290f3d78abc913']
+    allowedModels: ['default']
+    rateLimit: { requestsPerMinute: 10 }
+    quota: { tokensPerDay: 5000 }
 
 limits:
   store: redis

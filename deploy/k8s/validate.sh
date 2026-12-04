@@ -15,7 +15,7 @@ k8s_version=${KUBERNETES_VERSION:-1.31.0}
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
-for target in base overlays/dev overlays/prod; do
+for target in base overlays/dev overlays/prod e2e/overlay; do
   name=${target//\//-}
   echo "--- kustomize build $target"
   kustomize build "$here/$target" > "$out/$name.yaml"

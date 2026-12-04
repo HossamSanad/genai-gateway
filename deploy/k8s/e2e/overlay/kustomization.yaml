@@ -1,0 +1,12 @@
+# overlays/dev as shipped, with only the image swapped for the locally built one that e2e.sh loads
+# into the kind node (tagged genai-gateway:e2e; imagePullPolicy IfNotPresent finds it there).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../overlays/dev
+
+images:
+  - name: ghcr.io/hossamsanad/genai-gateway
+    newName: genai-gateway
+    newTag: e2e
