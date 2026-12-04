@@ -22,7 +22,7 @@
 # the same glibc; the server has none today.
 
 # Images are written out in FROM lines (not ARGs) so Dependabot can see and bump them.
-FROM node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS node-build
+FROM node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS node-build
 
 # --- manifests: every workspace's package.json and nothing else ------------------------------------
 # `npm ci` needs every workspace listed in the lockfile to be present, so all manifests are copied
