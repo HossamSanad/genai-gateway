@@ -22,6 +22,9 @@ export const ERROR_CODES = {
   internal_error: { status: 500, type: 'api_error' },
 } as const satisfies Record<string, { status: number; type: string }>;
 
+/** nginx's "client closed request": recorded in logs and metrics, never seen by a client. */
+export const CLIENT_CLOSED_STATUS = 499;
+
 export type ErrorCode = keyof typeof ERROR_CODES;
 export type ErrorType = (typeof ERROR_CODES)[ErrorCode]['type'];
 
@@ -70,8 +73,17 @@ export function internalError(cause?: unknown): GatewayError {
   return new GatewayError('internal_error', 'An internal error occurred.', { cause });
 }
 
-export type UpstreamErrorKind =
-  'timeout' | 'network' | 'rate_limited' | 'server' | 'auth' | 'not_found' | 'client';
+export const UPSTREAM_ERROR_KINDS = [
+  'timeout',
+  'network',
+  'rate_limited',
+  'server',
+  'auth',
+  'not_found',
+  'client',
+] as const;
+
+export type UpstreamErrorKind = (typeof UPSTREAM_ERROR_KINDS)[number];
 
 export interface UpstreamErrorOptions {
   /** Upstream HTTP status, when there was a response. */

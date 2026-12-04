@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildDeps } from '../../src/container.js';
-import { createLogger, type PromMetrics } from '../../src/observability/index.js';
+import { PromMetrics, createLogger } from '../../src/observability/index.js';
 import { flushMicrotasks } from '../helpers/clock.js';
 import {
   DEMO_KEY,
@@ -42,6 +42,68 @@ async function labelValues(metrics: PromMetrics): Promise<Map<string, Set<string
   return values;
 }
 
+describe('series known at startup', () => {
+  it('starts every bounded, configured series at 0 so rate() sees the first increment', async () => {
+    gateway = createTestGateway();
+    const m = gateway.metrics;
+    const zero = async (name: string, labels: Record<string, string>) => {
+      expect(await metricValue(m, name, labels), `${name} ${JSON.stringify(labels)}`).toBe(0);
+    };
+    for (const status of ['200', '400', '401', '429', '499', '500', '502', '503', '504']) {
+      await zero('gateway_http_requests_total', {
+        route: '/v1/chat/completions',
+        method: 'POST',
+        status,
+      });
+    }
+    await zero('gateway_http_requests_total', {
+      route: '/v1/models',
+      method: 'GET',
+      status: '200',
+    });
+    for (const outcome of ['success', 'server', 'timeout', 'network', 'client', 'circuit_open']) {
+      await zero('gateway_upstream_attempts_total', { provider: 'mock', outcome });
+    }
+    await zero('gateway_circuit_state', { provider: 'mock-server-error', model: 'bad-1' });
+    await zero('gateway_rate_limited_total', { tenant: 'limited', reason: 'quota' });
+    await zero('gateway_rate_limited_total', { tenant: 'demo', reason: 'rate_limit' });
+    for (const entity of ['email', 'phone', 'iban', 'card']) {
+      await zero('gateway_pii_masked_total', { entity });
+    }
+    // The in-memory store has no store errors to count.
+    expect(
+      await m.registry.getSingleMetric('gateway_limits_store_errors_total')?.get(),
+    ).toMatchObject({ values: [] });
+    // Not initialised: the product of tenants, models, providers and outcomes is unbounded in
+    // practice, and nothing alerts on it.
+    expect(await metricValue(m, 'gateway_chat_requests_total', {})).toBeUndefined();
+  });
+
+  it('initialises content-filter series per rule for the stages it applies to', () => {
+    const raw = rawTestConfig();
+    raw.contentFilter = {
+      rules: [
+        { id: 'secrets', pattern: 'x', action: 'block', applyTo: 'both' },
+        { id: 'injection', pattern: 'y', action: 'flag', applyTo: 'input' },
+      ],
+    };
+    const metrics = new PromMetrics();
+    buildDeps(testConfig(raw), { env: {}, metrics, logger: createLogger({ level: 'silent' }) });
+    return metrics.render().then((text) => {
+      expect(text).toContain(
+        'gateway_content_filter_total{rule="secrets",action="block",stage="input"} 0',
+      );
+      expect(text).toContain(
+        'gateway_content_filter_total{rule="secrets",action="block",stage="output"} 0',
+      );
+      expect(text).toContain(
+        'gateway_content_filter_total{rule="injection",action="flag",stage="input"} 0',
+      );
+      expect(text).not.toContain('rule="injection",action="flag",stage="output"');
+    });
+  });
+});
+
 describe('metric label cardinality', () => {
   it('collapses unknown routes and uncommon methods into fixed label values', async () => {
     gateway = createTestGateway();
@@ -53,7 +115,12 @@ describe('metric label cardinality', () => {
     await gateway.app.inject({ method: 'MKCOL', url: '/whatever' });
 
     const labels = await labelValues(gateway.metrics);
-    expect([...(labels.get('route') ?? [])]).toEqual(['unmatched']);
+    // The API routes exist from startup (initialised at 0); everything else is `unmatched`.
+    expect([...(labels.get('route') ?? [])].sort()).toEqual([
+      '/v1/chat/completions',
+      '/v1/models',
+      'unmatched',
+    ]);
     expect([...(labels.get('method') ?? [])].sort()).toEqual(['GET', 'POST', '_OTHER']);
     const exposition = await gateway.metrics.render();
     expect(exposition).not.toMatch(/probe|PROPFIND|MKCOL|\/v1\/chat\/\d/);
@@ -67,7 +134,11 @@ describe('metric label cardinality', () => {
       await chat({ model, stream: true, messages: [{ role: 'user', content: 'x' }] });
     }
     const labels = await labelValues(gateway.metrics);
-    expect([...(labels.get('model') ?? [])]).toEqual(['none']);
+    // `none`, plus the configured upstream models of gateway_circuit_state.
+    const configured = gateway.deps.config.models.flatMap((m) => m.targets.map((t) => t.model));
+    expect([...(labels.get('model') ?? [])].sort()).toEqual(
+      [...new Set(['none', ...configured])].sort(),
+    );
     const exposition = await gateway.metrics.render();
     for (const model of names) expect(exposition).not.toContain(model);
   });

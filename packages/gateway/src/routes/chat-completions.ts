@@ -237,8 +237,9 @@ async function handle(exchange: Exchange): Promise<unknown> {
     setRoutingHeaders(reply, routed);
     ctx.provider = labels.provider = routed.providerId;
     ctx.upstreamModel = routed.upstreamModel;
+    // The router returns once the provider's first chunk has arrived.
     deps.metrics.observeTimeToFirstToken(
-      { model: alias, provider: routed.providerId },
+      { model: alias, provider: routed.providerId, stage: 'upstream' },
       (deps.clock.now() - ctx.startedAt) / 1000,
     );
     const chunks = deps.pipeline.processStream(meterUpstream(exchange, routed.result), pipelineCtx);
@@ -327,7 +328,7 @@ async function* streamEvents(
   const { deps, request, labels, ctx, quota } = exchange;
   exchange.streamStarted = true;
   deps.metrics.adjustActiveStreams(1);
-  const state = { counted: false };
+  const state = { counted: false, firstContentSent: false };
   const countOutcome = (outcome: string): void => {
     if (state.counted) return;
     state.counted = true;
@@ -340,6 +341,14 @@ async function* streamEvents(
       const role = first ? ({ role: 'assistant' } as const) : {};
       first = false;
       if (chunk.type === 'delta') {
+        if (!state.firstContentSent && chunk.content.length > 0) {
+          // After the output pipeline: includes the content filter's hold-back.
+          state.firstContentSent = true;
+          deps.metrics.observeTimeToFirstToken(
+            { model: labels.model, provider: labels.provider, stage: 'client' },
+            (deps.clock.now() - ctx.startedAt) / 1000,
+          );
+        }
         yield sseEvent(toChunk(identity, { ...role, content: chunk.content }));
         continue;
       }

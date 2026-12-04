@@ -31,7 +31,7 @@ describe('PromMetrics', () => {
     const m = new PromMetrics();
     m.observeHttpRequest({ route: '/v1/models', method: 'GET', status: 200 }, 0.01);
     m.countChatRequest({ tenant: 't', model: 'default', provider: 'mock', outcome: 'success' });
-    m.observeTimeToFirstToken({ model: 'default', provider: 'mock' }, 0.2);
+    m.observeTimeToFirstToken({ model: 'default', provider: 'mock', stage: 'client' }, 0.2);
     m.countTokens(
       { tenant: 't', model: 'default', provider: 'mock' },
       { promptTokens: 3, completionTokens: 4, totalTokens: 7 },

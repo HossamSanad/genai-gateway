@@ -362,6 +362,36 @@ describe('content filter through the gateway', () => {
     expect(chunks.at(-1)?.usage?.completion_tokens).toBe(3);
   });
 
+  it('records time to first token for the client after the filter hold-back, and for the upstream before it', async () => {
+    const slow: Provider = {
+      id: 'mock',
+      chat: () => Promise.reject(new Error('not used')),
+      async *chatStream() {
+        // The first two characters arrive at once; the filter holds them back (32 characters)
+        // until more text has arrived half a second later.
+        yield { type: 'delta', content: 'Hi' } satisfies ChatChunk;
+        await Promise.resolve();
+        gateway.clock.advance(500);
+        yield { type: 'delta', content: ', this sentence is longer than the hold-back.' };
+        yield {
+          type: 'done',
+          finishReason: 'stop',
+          usage: { promptTokens: 1, completionTokens: 12, totalTokens: 13 },
+        } satisfies ChatChunk;
+      },
+    };
+    start(slow);
+    const res = await chat('hello', { stream: true });
+    expect(streamed(res.body).text).toBe('Hi, this sentence is longer than the hold-back.');
+    const exposition = await gateway.metrics.render();
+    const sum = (stage: string) =>
+      new RegExp(
+        `gateway_chat_time_to_first_token_seconds_sum\\{model="default",provider="mock",stage="${stage}"\\} ([0-9.]+)`,
+      ).exec(exposition)?.[1];
+    expect(sum('upstream')).toBe('0');
+    expect(sum('client')).toBe('0.5');
+  });
+
   it('charges the upstream usage when the upstream itself ends a stream as content_filter', async () => {
     const upstream: Provider = {
       id: 'mock',

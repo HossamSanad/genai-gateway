@@ -4,9 +4,48 @@ import type { Usage } from '../domain/index.js';
 export type CircuitStateValue = 'closed' | 'half_open' | 'open';
 export type RateLimitReason = 'rate_limit' | 'quota';
 export type FilterStage = 'input' | 'output';
+/**
+ * Where time to first token is measured: `upstream` when the first chunk arrives from the
+ * provider, `client` when the first content leaves for the client, after the output pipeline
+ * (the content filter holds text back). `client` is what callers experience.
+ */
+export type TtftStage = 'upstream' | 'client';
 /** Limit-store operations, for `gateway_limits_store_errors_total{op}`. */
 export type LimitsStoreOp =
   'rate_limit' | 'quota_check' | 'quota_reserve' | 'quota_settle' | 'connection';
+
+export const LIMITS_STORE_OPS: readonly LimitsStoreOp[] = [
+  'rate_limit',
+  'quota_check',
+  'quota_reserve',
+  'quota_settle',
+  'connection',
+];
+
+/**
+ * Label values known before any traffic, from config and code. `initialise` creates these series
+ * at 0 so that `rate()` and `increase()` see their first increment: a counter that appears only
+ * when it first goes to 1 has no earlier sample, so its first event is invisible to them.
+ */
+export interface KnownSeries {
+  /** API route templates with their method, and every status they can answer with. */
+  httpRoutes: readonly { route: string; method: string }[];
+  httpStatuses: readonly number[];
+  /** Provider ids, and every outcome an upstream attempt can have. */
+  providers: readonly string[];
+  upstreamOutcomes: readonly string[];
+  /** Every (provider, model) routing target; its circuit starts closed. */
+  targets: readonly { provider: string; model: string }[];
+  tenants: readonly string[];
+  contentFilterRules: readonly {
+    rule: string;
+    action: 'block' | 'flag';
+    stages: readonly FilterStage[];
+  }[];
+  piiEntities: readonly string[];
+  /** Empty with the in-memory limit store. */
+  limitsStoreOps: readonly LimitsStoreOp[];
+}
 
 export interface BuildInfo {
   version: string;
@@ -32,7 +71,10 @@ export interface Metrics {
     outcome: string;
   }): void;
   /** `gateway_chat_time_to_first_token_seconds`. */
-  observeTimeToFirstToken(labels: { model: string; provider: string }, seconds: number): void;
+  observeTimeToFirstToken(
+    labels: { model: string; provider: string; stage: TtftStage },
+    seconds: number,
+  ): void;
   /** `gateway_tokens_total`, split into `type="prompt"` and `type="completion"`. */
   countTokens(labels: { tenant: string; model: string; provider: string }, usage: Usage): void;
   /** `gateway_upstream_attempts_total`; `outcome` is `success`, an UpstreamError kind or `circuit_open`. */
@@ -51,6 +93,9 @@ export interface Metrics {
   adjustRequestsInFlight(delta: 1 | -1): void;
   /** `gateway_chat_active_streams` gauge: SSE responses currently open. */
   adjustActiveStreams(delta: 1 | -1): void;
+
+  /** Creates the known series at 0 (see `KnownSeries`). Called once at startup. */
+  initialise(known: KnownSeries): void;
 
   readonly contentType: string;
   /** Prometheus text exposition of every registered metric. */
@@ -76,7 +121,7 @@ export class PromMetrics implements Metrics {
   private readonly httpRequests: Counter<'route' | 'method' | 'status'>;
   private readonly httpDuration: Histogram<'route'>;
   private readonly chatRequests: Counter<'tenant' | 'model' | 'provider' | 'outcome'>;
-  private readonly timeToFirstToken: Histogram<'model' | 'provider'>;
+  private readonly timeToFirstToken: Histogram<'model' | 'provider' | 'stage'>;
   private readonly tokens: Counter<'tenant' | 'model' | 'provider' | 'type'>;
   private readonly upstreamAttempts: Counter<'provider' | 'outcome'>;
   private readonly circuitState: Gauge<'provider' | 'model'>;
@@ -113,8 +158,8 @@ export class PromMetrics implements Metrics {
     });
     this.timeToFirstToken = new Histogram({
       name: 'gateway_chat_time_to_first_token_seconds',
-      help: 'Time from request start to the first streamed token, in seconds.',
-      labelNames: ['model', 'provider'],
+      help: 'Time from request start to the first streamed token, in seconds: when it arrives from the provider (stage="upstream") and when it leaves for the client after the output pipeline (stage="client").',
+      labelNames: ['model', 'provider', 'stage'],
       buckets: [0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32],
       registers,
     });
@@ -207,7 +252,10 @@ export class PromMetrics implements Metrics {
     this.chatRequests.inc(labels);
   }
 
-  observeTimeToFirstToken(labels: { model: string; provider: string }, seconds: number): void {
+  observeTimeToFirstToken(
+    labels: { model: string; provider: string; stage: TtftStage },
+    seconds: number,
+  ): void {
     this.timeToFirstToken.observe(labels, seconds);
   }
 
@@ -246,6 +294,28 @@ export class PromMetrics implements Metrics {
 
   adjustActiveStreams(delta: 1 | -1): void {
     this.activeStreams.inc(delta);
+  }
+
+  initialise(known: KnownSeries): void {
+    for (const { route, method } of known.httpRoutes) {
+      for (const status of known.httpStatuses) {
+        this.httpRequests.inc({ route, method, status: String(status) }, 0);
+      }
+    }
+    for (const provider of known.providers) {
+      for (const outcome of known.upstreamOutcomes)
+        this.upstreamAttempts.inc({ provider, outcome }, 0);
+    }
+    for (const target of known.targets) this.circuitState.set(target, CIRCUIT_STATE_VALUES.closed);
+    for (const tenant of known.tenants) {
+      this.rateLimited.inc({ tenant, reason: 'rate_limit' }, 0);
+      this.rateLimited.inc({ tenant, reason: 'quota' }, 0);
+    }
+    for (const { rule, action, stages } of known.contentFilterRules) {
+      for (const stage of stages) this.contentFilter.inc({ rule, action, stage }, 0);
+    }
+    for (const entity of known.piiEntities) this.piiMasked.inc({ entity }, 0);
+    for (const op of known.limitsStoreOps) this.limitsStoreErrors.inc({ op }, 0);
   }
 
   render(): Promise<string> {

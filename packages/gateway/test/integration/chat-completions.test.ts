@@ -242,9 +242,12 @@ describe('POST /v1/chat/completions (streaming)', () => {
         outcome: 'success',
       }),
     ).toBe(1);
-    expect(await gateway.metrics.render()).toContain(
-      'gateway_chat_time_to_first_token_seconds_count{model="default",provider="mock"} 1',
-    );
+    const exposition = await gateway.metrics.render();
+    for (const stage of ['upstream', 'client']) {
+      expect(exposition).toContain(
+        `gateway_chat_time_to_first_token_seconds_count{model="default",provider="mock",stage="${stage}"} 1`,
+      );
+    }
     expect(gateway.logs.find((l) => l.msg === 'request completed')).toMatchObject({
       status: 200,
       completionTokens: 16,
@@ -413,7 +416,10 @@ describe('error codes', () => {
     const secondsToMidnight = (Date.UTC(2026, 0, 16) - gateway.clock.now()) / 1000;
     expect(res.headers['retry-after']).toBe(String(secondsToMidnight));
     expect(
-      await metricValue(gateway.metrics, 'gateway_rate_limited_total', { reason: 'quota' }),
+      await metricValue(gateway.metrics, 'gateway_rate_limited_total', {
+        tenant: 'limited',
+        reason: 'quota',
+      }),
     ).toBe(1);
   });
 

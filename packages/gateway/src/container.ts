@@ -1,6 +1,7 @@
 import { ApiKeyAuthenticator } from './auth/index.js';
 import { ConfigError, type Env, type GatewayConfig } from './config/index.js';
 import { systemClock, systemRandom, type Clock, type RandomSource } from './domain/index.js';
+import { CLIENT_CLOSED_STATUS, ERROR_CODES, UPSTREAM_ERROR_KINDS } from './errors.js';
 import {
   GuardedQuotaStore,
   GuardedRateLimiter,
@@ -14,12 +15,15 @@ import {
   type RateLimiter,
 } from './limits/index.js';
 import {
+  LIMITS_STORE_OPS,
   NoopTracer,
   PromMetrics,
   createLogger,
   createOtlpTracer,
   readBuildInfo,
   withTracePropagation,
+  type FilterStage,
+  type KnownSeries,
   type Logger,
   type Metrics,
   type Tracer,
@@ -150,6 +154,41 @@ function createLimits(
   };
 }
 
+/**
+ * Every label combination that is known from config and code before the first request, so the
+ * counters can start at 0. Deliberately not `gateway_chat_requests_total`: its labels are the
+ * product of tenants, models, providers and outcomes, which can be large; the alerts and SLOs use
+ * `gateway_http_requests_total` instead.
+ */
+export function knownSeries(config: GatewayConfig): KnownSeries {
+  const stages: Record<'input' | 'output' | 'both', FilterStage[]> = {
+    input: ['input'],
+    output: ['output'],
+    both: ['input', 'output'],
+  };
+  const errorStatuses = Object.values(ERROR_CODES).map((entry) => entry.status);
+  return {
+    httpRoutes: [
+      { route: '/v1/chat/completions', method: 'POST' },
+      { route: '/v1/models', method: 'GET' },
+    ],
+    httpStatuses: [...new Set([200, CLIENT_CLOSED_STATUS, ...errorStatuses])].sort((a, b) => a - b),
+    providers: config.providers.map((provider) => provider.id),
+    upstreamOutcomes: ['success', ...UPSTREAM_ERROR_KINDS, 'circuit_open'],
+    targets: config.models.flatMap((model) =>
+      model.targets.map(({ provider, model: upstream }) => ({ provider, model: upstream })),
+    ),
+    tenants: config.tenants.map((tenant) => tenant.id),
+    contentFilterRules: config.contentFilter.rules.map((rule) => ({
+      rule: rule.id,
+      action: rule.action,
+      stages: stages[rule.applyTo],
+    })),
+    piiEntities: ['email', 'phone', 'iban', 'card'],
+    limitsStoreOps: config.limits.store === 'redis' ? LIMITS_STORE_OPS : [],
+  };
+}
+
 /** Wires the concrete implementations. Pure apart from reading `options.env`; starts nothing. */
 export function buildDeps(config: GatewayConfig, options: BuildDepsOptions = {}): GatewayDeps {
   const env = options.env ?? process.env;
@@ -158,6 +197,7 @@ export function buildDeps(config: GatewayConfig, options: BuildDepsOptions = {})
   const logger = options.logger ?? createLogger();
   const buildInfo = readBuildInfo(env);
   const metrics = options.metrics ?? new PromMetrics({ collectProcessMetrics: true, buildInfo });
+  metrics.initialise(knownSeries(config));
   const otlpTracer =
     options.tracer === undefined &&
     (env.OTEL_EXPORTER_OTLP_ENDPOINT ?? env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)

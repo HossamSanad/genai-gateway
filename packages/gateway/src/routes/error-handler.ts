@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { GatewayDeps } from '../container.js';
-import { GatewayError, internalError } from '../errors.js';
+import { CLIENT_CLOSED_STATUS, GatewayError, internalError } from '../errors.js';
 
 /** Raised through the request's abort signal when the client goes away mid-request. */
 export class ClientDisconnectedError extends Error {
@@ -10,8 +10,7 @@ export class ClientDisconnectedError extends Error {
   }
 }
 
-/** nginx's "client closed request": recorded in logs and metrics, never seen by a client. */
-export const CLIENT_CLOSED_STATUS = 499;
+export { CLIENT_CLOSED_STATUS };
 
 interface FrameworkError {
   code: string;

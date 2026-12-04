@@ -2,7 +2,7 @@ import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { ConfigError } from '../../src/config/index.js';
-import { buildDeps } from '../../src/container.js';
+import { buildDeps, knownSeries } from '../../src/container.js';
 import { InMemoryQuotaStore, InMemoryRateLimiter } from '../../src/limits/index.js';
 import { captureLogger } from '../helpers/redis.js';
 import { rawTestConfig, testConfig } from '../helpers/fixtures.js';
@@ -26,6 +26,40 @@ async function closedPort(): Promise<number> {
   });
   return port;
 }
+
+describe('knownSeries', () => {
+  it('lists the limit-store operations only for the Redis store', () => {
+    expect(knownSeries(testConfig()).limitsStoreOps).toEqual([]);
+    expect(knownSeries(redisConfig()).limitsStoreOps).toEqual([
+      'rate_limit',
+      'quota_check',
+      'quota_reserve',
+      'quota_settle',
+      'connection',
+    ]);
+  });
+
+  it('derives every label value from config and code, never from traffic', () => {
+    const known = knownSeries(testConfig());
+    expect(known.httpStatuses).toEqual([
+      200, 400, 401, 403, 404, 413, 429, 499, 500, 502, 503, 504,
+    ]);
+    expect(known.providers).toContain('unreachable');
+    expect(known.upstreamOutcomes).toEqual([
+      'success',
+      'timeout',
+      'network',
+      'rate_limited',
+      'server',
+      'auth',
+      'not_found',
+      'client',
+      'circuit_open',
+    ]);
+    expect(known.tenants).toEqual(['demo', 'limited']);
+    expect(known.targets).toContainEqual({ provider: 'mock-server-error', model: 'bad-1' });
+  });
+});
 
 describe('buildDeps limits wiring', () => {
   it('uses the in-memory limiters by default, with no readiness checks', async () => {
