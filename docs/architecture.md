@@ -145,7 +145,9 @@ Lists the model aliases the calling tenant may use (OpenAI list shape).
 - `GET /readyz` — readiness. Body `{"status": "ready" | "starting" | "shutting_down", "checks": {...}}`,
   `200` only when `ready`. `starting` (`503`) while a readiness check has not passed yet (with
   `limits.store: redis`: until Redis has been reached once, see "Readiness policy");
-  `shutting_down` (`503`) from the moment SIGTERM/SIGINT is received. `checks` reports each
+  `shutting_down` (`503`) from the moment SIGTERM/SIGINT is received. The main listener stops
+  accepting connections at that same moment, so the `shutting_down` body is observable only with
+  `server.adminPort`; without it, a probe on a new connection is refused. `checks` reports each
   dependency's live state, e.g. `{"limitsStore":"up"}`; it is empty with the in-memory store.
 - `GET /metrics` — Prometheus exposition.
 
@@ -191,7 +193,10 @@ Authentication runs before the body is read, so an unauthenticated request gets 
 body is invalid. Upstream errors also carry `x-gateway-attempts`. `limits_unavailable` carries
 `retry-after: 1`. Two responses come from Node's HTTP server before the gateway sees the request
 and therefore have no envelope: `431` (request line and headers over `maxHeaderBytes`) and `408`
-(request not received within `headersTimeoutMs` / `requestTimeoutMs`).
+(request not received within `headersTimeoutMs` / `requestTimeoutMs`). A third comes from Fastify
+during graceful shutdown: a request arriving on an already-open connection after SIGTERM gets
+`503` with `{"error":"Service Unavailable","message":"Service Unavailable","statusCode":503}` and
+`connection: close`, without the envelope and without `x-request-id`.
 
 Provider error bodies are never passed through to the client.
 
