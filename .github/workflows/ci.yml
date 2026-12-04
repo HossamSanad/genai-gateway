@@ -169,6 +169,14 @@ jobs:
         run: deploy/scripts/smoke-test.sh genai-gateway:ci
       - name: Export image for scanning
         run: docker save genai-gateway:ci -o "$RUNNER_TEMP/image.tar"
+      # The Kubernetes end-to-end job tests this exact image instead of building its own.
+      - name: Upload image for the Kubernetes e2e test
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}/image.tar
+          retention-days: 1
+          if-no-files-found: error
       # Fails on HIGH/CRITICAL vulnerabilities that have a fix available: those are actionable
       # (bump the base digest or the dependency); unfixed ones are tracked, not gating.
       - name: Trivy vulnerability scan (gate)
@@ -190,6 +198,48 @@ jobs:
         with:
           sarif_file: ${{ runner.temp }}/trivy.sarif
           category: trivy-image
+
+  # The manifests on a real (kind) cluster: overlays/dev with the image built above, probes,
+  # completions, the shared rate limit, NetworkPolicy, the pods' security context, and a rolling
+  # update under load that must not fail a single request or stream. Everything is in the script,
+  # which runs the same way locally (see deploy/k8s/e2e/e2e.sh).
+  #
+  # A separate job rather than more steps in "image": it holds no token scopes beyond reading the
+  # repository, its failures are attributed to the deployment rather than the build, and the
+  # image is shared as an artifact (the tar exported for Trivy anyway) instead of being rebuilt.
+  k8s-e2e:
+    name: Kubernetes e2e (kind, rolling update under load)
+    needs: [image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}
+      - name: Load image
+        run: docker load -i "$RUNNER_TEMP/image.tar"
+      # kind and kubectl are downloaded by the script at pinned versions and verified by sha256.
+      - name: End-to-end test
+        env:
+          IMAGE: genai-gateway:ci
+          TOOLS_DIR: ${{ runner.temp }}/e2e-tools
+          ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
+        run: deploy/k8s/e2e/e2e.sh
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k8s-e2e-diagnostics
+          path: ${{ runner.temp }}/e2e-artifacts/
+          retention-days: 14
+          if-no-files-found: ignore
 
   deploy-config:
     name: Deployment config (k8s, Prometheus, compose)
@@ -258,7 +308,7 @@ jobs:
       - name: docker compose config
         run: docker compose -f deploy/compose/compose.yaml config --quiet
       - name: Shell scripts
-        run: shellcheck deploy/scripts/*.sh deploy/compose/*.sh deploy/k8s/*.sh deploy/k8s/components/monitoring/*.sh
+        run: shellcheck deploy/scripts/*.sh deploy/compose/*.sh deploy/k8s/*.sh deploy/k8s/e2e/*.sh deploy/k8s/components/monitoring/*.sh
 
   actionlint:
     name: Workflow lint
