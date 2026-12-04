@@ -1,0 +1,22 @@
+# Prometheus for the local compose stack. Alerting rules come from deploy/observability; there is
+# no Alertmanager here, so alerts are visible under http://localhost:9090/alerts only.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # The job name is part of the rules' contract (job="genai-gateway").
+  - job_name: genai-gateway
+    static_configs:
+      - targets: ['gateway-1:9090', 'gateway-2:9090']
+
+  - job_name: otel-collector
+    static_configs:
+      - targets: ['otel-collector:8888']
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
