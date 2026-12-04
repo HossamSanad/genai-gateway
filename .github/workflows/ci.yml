@@ -183,8 +183,9 @@ jobs:
           image --input /scan/image.tar --scanners vuln --format sarif --output /scan/trivy.sarif
           --no-progress
       - name: Upload SARIF
-        # Fork PRs get a read-only token and cannot upload.
-        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        # Fork PRs get a read-only token and cannot upload. Code scanning is only available to
+        # public repositories (or private ones with GitHub Advanced Security), so skip it otherwise.
+        if: always() && !github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ${{ runner.temp }}/trivy.sarif

@@ -152,8 +152,11 @@ export async function backpressure({ quick = false } = {}) {
     };
     const s = result.summary;
     // Backpressure holds when what the upstream has written but clients have not read stays
-    // bounded (a few socket buffers per stream) instead of growing with time.
-    result.backpressureHolds = s.gapMiB.end < 4 * readers && s.gapMiB.end < s.gapMiB.mid * 1.5 + 1;
+    // bounded (a few socket buffers per stream) instead of growing with time. The growth check is
+    // the property; the absolute cap only catches a runaway. It allows for the four kernel buffers
+    // a stream crosses (upstream send, gateway receive, gateway send, client receive), which Linux
+    // autotunes to several MiB each, far more than macOS does.
+    result.backpressureHolds = s.gapMiB.end < 24 * readers && s.gapMiB.end < s.gapMiB.mid * 1.5 + 1;
     result.disconnectCleansUp =
       s.activeStreamsAfterDisconnect === 0 && s.upstreamStreamsAborted === readers;
     // The heap must not grow with the bytes streamed: what a stream holds is bounded by socket
