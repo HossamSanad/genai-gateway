@@ -1,5 +1,6 @@
-// Starts the built gateway with the example config on a free loopback port, runs the quickstart
-// and resilience examples against it, and checks their output. Run `npm run build` first.
+// Starts the built gateway with the example config on a free loopback port, runs the quickstart,
+// resilience and tool-calling examples against it, and checks their output. Run `npm run build`
+// first.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
@@ -25,6 +26,13 @@ const checks = {
     /wrong key: 401 invalid_api_key/,
     /burst of \d+: 429 rate_limit_exceeded, retryAfterMs=\d+/,
     /with retries: succeeded after \d attempt\(s\)/,
+  ],
+  'tool-calling': [
+    /^Turn 1: finish_reason=tool_calls usage=\{"prompt_tokens":\d+,"completion_tokens":\d+,"total_tokens":\d+\}$/m,
+    /^ {2}tool lookup_order received \{"email":"jane\.doe@example\.com"\}$/m,
+    /^ {2}tool get_time received \{\}$/m,
+    /^Turn 2: finish_reason=stop /m,
+    /^Answer: .*Tool results: \{"email":"jane\.doe@example\.com","orders":\[\{"id":"A-1042","status":"shipped"\}\]\} \| \{"utc":"\d{4}-\d\d-\d\dT\d\d:\d\d"\}$/m,
   ],
 };
 
