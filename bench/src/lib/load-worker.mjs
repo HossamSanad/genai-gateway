@@ -11,7 +11,12 @@ const agent = new Agent({ keepAlive, maxSockets: concurrency });
 const starts = [];
 const latencies = [];
 const statuses = {};
-const errors = {};
+// A Map, not an object: the keys are error codes and messages that come from the network.
+const errors = new Map();
+const countError = (error) => {
+  const key = String(error.code ?? error.message);
+  errors.set(key, (errors.get(key) ?? 0) + 1);
+};
 let mismatches = 0;
 const t0 = performance.now();
 const end = t0 + durationMs;
@@ -47,13 +52,13 @@ function once() {
           resolve();
         });
         res.on('error', (error) => {
-          errors[error.code ?? error.message] = (errors[error.code ?? error.message] ?? 0) + 1;
+          countError(error);
           resolve();
         });
       },
     );
     req.on('error', (error) => {
-      errors[error.code ?? error.message] = (errors[error.code ?? error.message] ?? 0) + 1;
+      countError(error);
       resolve();
     });
     req.end(payload);
@@ -70,6 +75,6 @@ parentPort.postMessage({
   starts: Float64Array.from(starts),
   latencies: Float64Array.from(latencies),
   statuses,
-  errors,
+  errors: Object.fromEntries(errors),
   mismatches,
 });
