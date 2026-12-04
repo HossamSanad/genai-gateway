@@ -12,6 +12,9 @@ server:
   # Serve /healthz, /readyz and /metrics on a separate port instead (e.g. cluster-internal only).
   # adminPort: 9090
   bodyLimitBytes: 1048576
+  # On SIGTERM/SIGINT: readiness turns 503 while requests are still served for shutdownDelayMs,
+  # then in-flight requests and streams drain for up to shutdownGraceMs.
+  shutdownDelayMs: 1000
   shutdownGraceMs: 10000
 
 providers:
@@ -88,3 +91,8 @@ limits:
   #   commandTimeoutMs: 100
   # What a request gets when Redis is unreachable or slow (see docs/architecture.md).
   onStoreError: { rateLimit: fail-open, quota: fail-open }
+
+# Whether an incoming W3C traceparent is continued (true) or a new trace is started and linked to
+# it (false). Only for trusted callers. Trace export itself is configured with OTEL_* variables.
+tracing:
+  trustIncomingContext: false
