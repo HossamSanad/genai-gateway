@@ -77,6 +77,7 @@ LABEL org.opencontainers.image.title="genai-gateway" \
       org.opencontainers.image.source="https://github.com/HossamSanad/genai-gateway" \
       org.opencontainers.image.url="https://github.com/HossamSanad/genai-gateway" \
       org.opencontainers.image.vendor="HossamSanad" \
+      org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.base.name="gcr.io/distroless/nodejs22-debian13:nonroot" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${GIT_COMMIT}" \

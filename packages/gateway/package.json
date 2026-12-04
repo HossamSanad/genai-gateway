@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "description": "genai-gateway HTTP service",
+  "license": "MIT",
+  "author": "Hossam Shousha",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HossamSanad/genai-gateway.git",
+    "directory": "packages/gateway"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.13.0"

@@ -2,7 +2,29 @@
   "name": "genai-gateway",
   "version": "0.1.0",
   "private": true,
-  "description": "Self-hosted multi-provider LLM gateway",
+  "description": "Self-hosted LLM gateway: one OpenAI-compatible API in front of several providers, with per-tenant keys, rate limits and token quotas, PII masking, content filtering, retries, fallback and circuit breaking, and Prometheus metrics and OpenTelemetry traces",
+  "keywords": [
+    "llm",
+    "gateway",
+    "openai",
+    "anthropic",
+    "rate-limiting",
+    "circuit-breaker",
+    "pii",
+    "opentelemetry",
+    "prometheus",
+    "fastify"
+  ],
+  "license": "MIT",
+  "author": "Hossam Shousha",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HossamSanad/genai-gateway.git"
+  },
+  "homepage": "https://github.com/HossamSanad/genai-gateway#readme",
+  "bugs": {
+    "url": "https://github.com/HossamSanad/genai-gateway/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.13.0"

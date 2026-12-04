@@ -2,6 +2,22 @@
   "name": "@genai-gateway/sdk",
   "version": "0.1.0",
   "description": "Typed TypeScript client for genai-gateway",
+  "keywords": [
+    "llm",
+    "gateway",
+    "openai",
+    "sse",
+    "client",
+    "typescript"
+  ],
+  "license": "MIT",
+  "author": "Hossam Shousha",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HossamSanad/genai-gateway.git",
+    "directory": "packages/sdk"
+  },
+  "homepage": "https://github.com/HossamSanad/genai-gateway/tree/main/packages/sdk#readme",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
