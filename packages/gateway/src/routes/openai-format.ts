@@ -203,6 +203,11 @@ export const chatCompletionRequestSchema = z
     temperature: z.number().min(0).max(2).optional(),
     max_tokens: z.int().min(1).optional(),
     stream: z.boolean().optional(),
+    /**
+     * Accepted because OpenAI clients send it; the final chunk of every stream carries usage
+     * whatever `include_usage` says.
+     */
+    stream_options: z.strictObject({ include_usage: z.boolean().optional() }).optional(),
     tools: z
       .array(toolSchema)
       .min(1)
@@ -221,6 +226,14 @@ export const chatCompletionRequestSchema = z
     error: 'exactly one of "messages" or "template" is required',
   })
   .superRefine((body, ctx) => {
+    if (body.stream_options !== undefined && body.stream !== true) {
+      // As OpenAI: stream options without a stream are a client mistake.
+      ctx.addIssue({
+        code: 'custom',
+        path: ['stream_options'],
+        message: 'requires "stream": true',
+      });
+    }
     if (body.messages) checkMessages(body.messages, ctx);
     checkTools(body, ctx);
   });

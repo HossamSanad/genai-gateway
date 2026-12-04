@@ -305,6 +305,23 @@ describe('POST /v1/chat/completions (streaming)', () => {
     });
   });
 
+  it.each([true, false])(
+    'accepts stream_options.include_usage: %s, as OpenAI clients send it, and always reports usage',
+    async (includeUsage) => {
+      gateway = createTestGateway();
+      const res = await chat({
+        ...hello,
+        stream: true,
+        stream_options: { include_usage: includeUsage },
+      });
+      expect(res.statusCode).toBe(200);
+      const events = parseSse(res.body);
+      expect(events.at(-1)).toBe('[DONE]');
+      const last = JSON.parse(events.at(-2) ?? '') as { usage?: unknown };
+      expect(last.usage).toEqual({ prompt_tokens: 3, completion_tokens: 16, total_tokens: 19 });
+    },
+  );
+
   it('falls back before the first chunk', async () => {
     gateway = createTestGateway();
     const res = await chat({ ...hello, model: 'fallback', stream: true });
@@ -356,6 +373,15 @@ describe('error codes', () => {
     ['non-integer max_tokens', { ...hello, max_tokens: 1.5 }],
     ['empty messages', { model: 'default', messages: [] }],
     ['non-object body', [1, 2]],
+    ['stream_options without stream', { ...hello, stream_options: { include_usage: true } }],
+    [
+      'stream_options with stream: false',
+      { ...hello, stream: false, stream_options: { include_usage: true } },
+    ],
+    [
+      'unknown stream_options key',
+      { ...hello, stream: true, stream_options: { include_usage: true, extra: 1 } },
+    ],
   ])('400 validation_failed: %s', async (_name, body) => {
     gateway = createTestGateway();
     expectEnvelope(await chat(body), 400, 'validation_failed');

@@ -111,6 +111,7 @@ OpenAI-compatible request, validated strictly (unknown top-level keys are reject
   "temperature": 0.2,                 // optional, 0..2
   "max_tokens": 512,                  // optional
   "stream": false,                    // optional
+  "stream_options": { "include_usage": true }, // optional, only with stream: true; see below
   "tools": [{ "type": "function",     // optional, 1..128
               "function": { "name": "lookup_order", "description": "...",
                             "parameters": { "type": "object", ... }, "strict": false } }],
@@ -158,7 +159,11 @@ model wrote), `content` is `null` unless the model also wrote text, and `finish_
 `tool_calls`.
 
 Streaming response (`stream: true`): `text/event-stream`, each event `data: <chat.completion.chunk JSON>\n\n`,
-the final chunk carries `finish_reason` and `usage`, then `data: [DONE]\n\n`. When the output
+the final chunk carries `finish_reason` and `usage`, then `data: [DONE]\n\n`. Usage is always
+sent: `stream_options.include_usage` is accepted because OpenAI clients send it (rejecting it
+broke them), but it changes nothing, and the usage comes on the finish chunk rather than in a
+separate chunk with empty `choices`. `stream_options` without `stream: true` is a
+`validation_failed`, as on OpenAI. When the output
 content filter ends the stream, `finish_reason` is `content_filter` and `usage` is what the tenant
 is charged (see "What is charged"). Tool calls stream as OpenAI's fragments in
 `delta.tool_calls`: `{ "index", "id", "type": "function", "function": { "name", "arguments": "" } }`
