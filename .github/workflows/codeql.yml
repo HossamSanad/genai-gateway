@@ -17,6 +17,8 @@ concurrency:
 jobs:
   analyze:
     name: Analyze (javascript-typescript)
+    # Code scanning needs a public repository (or GitHub Advanced Security on a private one).
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
