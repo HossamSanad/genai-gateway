@@ -19,6 +19,7 @@
     "test": "npm run test --workspaces --if-present",
     "test:coverage": "npm run test:coverage --workspaces --if-present",
     "start": "npm run start --workspace @genai-gateway/server",
+    "examples:smoke": "node examples/smoke.mjs",
     "generate-api-key": "node scripts/generate-api-key.mjs"
   },
   "devDependencies": {
