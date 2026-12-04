@@ -71,6 +71,11 @@ export interface OtelTracerOptions {
   buildInfo: BuildInfo;
   /** Where finished spans go: a batch processor with the OTLP exporter in production. */
   spanProcessor: SpanProcessor;
+  /**
+   * Continue an incoming `traceparent` (`tracing.trustIncomingContext`). When false (the
+   * default), a request's root span starts a new trace and links to the caller's span.
+   */
+  trustIncomingContext?: boolean;
 }
 
 /**
@@ -82,8 +87,10 @@ export class OtelTracer implements Tracer {
   private readonly tracer: OtelApiTracer;
   private readonly contextManager = new AsyncLocalStorageContextManager();
   private readonly propagator = new W3CTraceContextPropagator();
+  private readonly trustIncomingContext: boolean;
 
   constructor(options: OtelTracerOptions) {
+    this.trustIncomingContext = options.trustIncomingContext ?? false;
     this.provider = new TracerProvider({
       resource: resourceFromAttributes({
         'service.name': options.serviceName,
@@ -105,13 +112,38 @@ export class OtelTracer implements Tracer {
   }
 
   startSpan(name: string, attributes: SpanAttributes = {}, options: StartSpanOptions = {}): Span {
-    const parent = options.incoming
-      ? this.propagator.extract(ROOT_CONTEXT, options.incoming, defaultTextMapGetter)
-      : this.contextManager.active();
+    const kind = KINDS[options.kind ?? 'internal'];
+    if (!options.incoming) {
+      const span = this.tracer.startSpan(
+        name,
+        { kind, attributes: toOtelAttributes(attributes) },
+        this.contextManager.active(),
+      );
+      return new OtelSpanAdapter(span);
+    }
+    // Only a valid traceparent yields a span context; anything else starts a new trace.
+    const incoming = this.propagator.extract(ROOT_CONTEXT, options.incoming, defaultTextMapGetter);
+    const remote = trace.getSpanContext(incoming);
+    if (this.trustIncomingContext || remote === undefined) {
+      const span = this.tracer.startSpan(
+        name,
+        { kind, attributes: toOtelAttributes(attributes) },
+        this.trustIncomingContext ? incoming : ROOT_CONTEXT,
+      );
+      return new OtelSpanAdapter(span);
+    }
+    // Untrusted: a new trace, linked to the caller's span so the two can still be correlated.
     const span = this.tracer.startSpan(
       name,
-      { kind: KINDS[options.kind ?? 'internal'], attributes: toOtelAttributes(attributes) },
-      parent,
+      {
+        kind,
+        attributes: toOtelAttributes({
+          ...attributes,
+          'gateway.incoming_trace_id': remote.traceId,
+        }),
+        links: [{ context: remote }],
+      },
+      ROOT_CONTEXT,
     );
     return new OtelSpanAdapter(span);
   }
@@ -141,7 +173,11 @@ export class OtelTracer implements Tracer {
   inject(headers: Record<string, string>): void {
     const active = this.contextManager.active();
     if (trace.getSpan(active) === undefined) return;
-    this.propagator.inject(active, headers, defaultTextMapSetter);
+    const carrier: Record<string, string> = {};
+    this.propagator.inject(active, carrier, defaultTextMapSetter);
+    // Only traceparent: a continued trace carries the caller's tracestate, which is the caller's
+    // data and is not passed on to providers (nor is baggage, which is never extracted).
+    if (carrier.traceparent !== undefined) headers.traceparent = carrier.traceparent;
   }
 
   /** Exports every buffered span, then stops. Called during graceful shutdown. */
@@ -159,6 +195,7 @@ export class OtelTracer implements Tracer {
 export function createOtlpTracer(
   env: Readonly<Record<string, string | undefined>>,
   buildInfo: BuildInfo,
+  options: { trustIncomingContext?: boolean } = {},
 ): OtelTracer {
   const base = env.OTEL_EXPORTER_OTLP_ENDPOINT ?? '';
   const url = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT ?? `${base.replace(/\/+$/, '')}/v1/traces`;
@@ -166,5 +203,6 @@ export function createOtlpTracer(
     serviceName: env.OTEL_SERVICE_NAME ?? 'genai-gateway',
     buildInfo,
     spanProcessor: new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url }) }),
+    trustIncomingContext: options.trustIncomingContext ?? false,
   });
 }

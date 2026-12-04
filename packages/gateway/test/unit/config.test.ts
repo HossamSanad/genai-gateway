@@ -71,6 +71,7 @@ describe('config', () => {
       circuit: { failureThreshold: 5, cooldownMs: 30_000 },
     });
     expect(config.templates).toEqual([]);
+    expect(config.tracing).toEqual({ trustIncomingContext: false });
     expect(config.contentFilter.rules).toEqual([]);
     expect(config.tenants[0]?.pipeline).toEqual({ masking: true, contentFilter: true });
     expect(config.providers[0]).toEqual({

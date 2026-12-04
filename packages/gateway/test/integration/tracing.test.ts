@@ -53,12 +53,16 @@ afterEach(async () => {
   );
 });
 
-function tracedGateway(customize?: Parameters<typeof createTestGateway>[1]): TestGateway {
+function tracedGateway(
+  customize?: Parameters<typeof createTestGateway>[1],
+  trustIncomingContext = false,
+): TestGateway {
   exporter = new InMemorySpanExporter();
   tracer = new OtelTracer({
     serviceName: 'genai-gateway-test',
     buildInfo,
     spanProcessor: new SimpleSpanProcessor({ exporter }),
+    trustIncomingContext,
   });
   gateway = createTestGateway(testConfig(), customize, { tracer });
   return gateway;
@@ -239,8 +243,33 @@ describe('OpenTelemetry tracing', () => {
     expect(root.attributes['gen_ai.request.model']).toBeUndefined();
   });
 
-  it('continues an incoming W3C trace and ignores a malformed traceparent', async () => {
+  it('starts a new trace by default, linked to the caller, so a client cannot pick the trace id', async () => {
     tracedGateway();
+    const traceId = '0af7651916cd43dd8448eb211c80319c';
+    const parentId = 'b7ad6b7169203331';
+    const res = await chat(
+      { model: 'default', messages: [{ role: 'user', content: 'x' }] },
+      { traceparent: `00-${traceId}-${parentId}-00`, tracestate: 'vendor=secret' },
+    );
+    const root = rootSpan();
+    expect(root.spanContext().traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(root.spanContext().traceId).not.toBe(traceId);
+    expect(root.parentSpanContext).toBeUndefined();
+    expect(res.headers['x-trace-id']).toBe(root.spanContext().traceId);
+    expect(root.links).toHaveLength(1);
+    expect(root.links[0]?.context).toMatchObject({ traceId, spanId: parentId });
+    expect(root.attributes['gateway.incoming_trace_id']).toBe(traceId);
+    // The caller's not-sampled flag does not apply to a trace it did not start.
+    expect(spans().length).toBeGreaterThan(1);
+
+    exporter.reset();
+    await chat({ model: 'default', messages: [{ role: 'user', content: 'x' }] });
+    expect(rootSpan().links).toEqual([]);
+    expect(rootSpan().attributes['gateway.incoming_trace_id']).toBeUndefined();
+  });
+
+  it('continues an incoming W3C trace when trusted, and ignores a malformed traceparent', async () => {
+    tracedGateway(undefined, true);
     const traceId = '0af7651916cd43dd8448eb211c80319c';
     const parentId = 'b7ad6b7169203331';
     const res = await chat(
@@ -325,6 +354,48 @@ describe('OpenTelemetry tracing', () => {
       `00-${root.spanContext().traceId}-${String(attempt?.spanContext().spanId)}-01`,
     );
     expect(upstream.requests[0]?.headers['content-type']).toBe('application/json');
+  });
+
+  it("never sends the caller's tracestate or baggage upstream, also when trusting its traceparent", async () => {
+    const upstream = await FakeUpstream.start(
+      json(200, {
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+      }),
+    );
+    fakeUpstreams.push(upstream);
+    const raw = rawTestConfig();
+    raw.providers = [
+      ...(raw.providers as unknown[]),
+      { id: 'openai', type: 'openai-compatible', baseUrl: `${upstream.url}/v1` },
+    ];
+    raw.models = [{ alias: 'default', targets: [{ provider: 'openai', model: 'gpt-test' }] }];
+    raw.tenants = (raw.tenants as { allowedModels: string[] }[]).map((t) => ({
+      ...t,
+      allowedModels: ['default'],
+    }));
+    exporter = new InMemorySpanExporter();
+    tracer = new OtelTracer({
+      serviceName: 'genai-gateway-test',
+      buildInfo,
+      spanProcessor: new SimpleSpanProcessor({ exporter }),
+      trustIncomingContext: true,
+    });
+    gateway = createTestGateway(testConfig(raw), undefined, { tracer });
+    const traceId = '0af7651916cd43dd8448eb211c80319c';
+    const res = await chat(
+      { model: 'default', messages: [{ role: 'user', content: 'x' }] },
+      {
+        traceparent: `00-${traceId}-b7ad6b7169203331-01`,
+        tracestate: 'vendor=opaque-client-value',
+        baggage: 'userId=alice',
+      },
+    );
+    expect(res.statusCode).toBe(200);
+    const sent = upstream.requests[0]?.headers;
+    expect(sent?.traceparent).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+    expect(sent?.tracestate).toBeUndefined();
+    expect(sent?.baggage).toBeUndefined();
   });
 });
 

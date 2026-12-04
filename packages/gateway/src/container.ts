@@ -201,7 +201,9 @@ export function buildDeps(config: GatewayConfig, options: BuildDepsOptions = {})
   const otlpTracer =
     options.tracer === undefined &&
     (env.OTEL_EXPORTER_OTLP_ENDPOINT ?? env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)
-      ? createOtlpTracer(env, buildInfo)
+      ? createOtlpTracer(env, buildInfo, {
+          trustIncomingContext: config.tracing.trustIncomingContext,
+        })
       : undefined;
   const tracer = options.tracer ?? otlpTracer ?? new NoopTracer();
 

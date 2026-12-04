@@ -195,6 +195,18 @@ const limitsSchema = z.strictObject({
   quotaReserveCompletionTokens: int(0).default(1_024),
 });
 
+const tracingSchema = z.strictObject({
+  /**
+   * Whether an incoming W3C `traceparent` is continued. Off by default: the gateway is a trust
+   * boundary, so a client must not choose the trace id of the gateway's spans (it could merge its
+   * requests into someone else's trace). The root span then starts a new trace and links to the
+   * caller's span instead. Turn it on when every caller is a trusted internal service whose
+   * traces should flow through. Either way the caller's `tracestate` and `baggage` are never sent
+   * to providers. Exporting is configured by the standard OTEL_* environment variables.
+   */
+  trustIncomingContext: bool().default(false),
+});
+
 function findDuplicates(values: readonly string[]): string[] {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
@@ -217,6 +229,7 @@ export const gatewayConfigSchema = z
       .prefault({}),
     tenants: z.array(tenantSchema).min(1),
     limits: limitsSchema.prefault({}),
+    tracing: tracingSchema.prefault({}),
   })
   .superRefine((config, ctx) => {
     if (config.limits.store === 'redis' && !config.limits.redis) {
@@ -348,3 +361,4 @@ export type TenantConfig = GatewayConfig['tenants'][number];
 export type LimitsConfig = GatewayConfig['limits'];
 export type RedisLimitsConfig = NonNullable<LimitsConfig['redis']>;
 export type StoreErrorPolicy = z.infer<typeof storeErrorPolicy>;
+export type TracingConfig = GatewayConfig['tracing'];

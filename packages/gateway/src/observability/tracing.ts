@@ -21,8 +21,9 @@ export type HeaderCarrier = Readonly<Record<string, string | string[] | undefine
 export interface StartSpanOptions {
   kind?: SpanKind;
   /**
-   * Starts a root span for an incoming request: it continues the trace in the request's W3C
-   * `traceparent` header if there is a valid one, and starts a new trace otherwise.
+   * Starts a root span for an incoming request. With `tracing.trustIncomingContext` it continues
+   * the trace in the request's W3C `traceparent` header if there is a valid one; otherwise it
+   * starts a new trace, linked to the caller's span when there is one.
    */
   incoming?: HeaderCarrier;
 }
@@ -48,8 +49,8 @@ export interface Tracer {
     options?: { kind?: SpanKind },
   ): Promise<T>;
   /**
-   * Writes the active span's W3C trace-context headers (`traceparent`, `tracestate`) into
-   * `headers`, for propagation to an upstream call. Writes nothing when tracing is off.
+   * Writes the active span's W3C `traceparent` into `headers`, for propagation to an upstream
+   * call. Never `tracestate`: that belongs to the caller. Writes nothing when tracing is off.
    */
   inject(headers: Record<string, string>): void;
 }
