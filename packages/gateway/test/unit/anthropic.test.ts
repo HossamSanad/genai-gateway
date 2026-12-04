@@ -170,6 +170,7 @@ describe('AnthropicProvider.chat', () => {
     const result = await provider().chat({ ...req, maxTokens: 7 }, ctx());
     expect(result).toEqual({
       content: 'Part one. Part two.',
+      toolCalls: [{ id: 't', name: 'x', arguments: '{}' }],
       finishReason: 'length',
       usage: { promptTokens: 125, completionTokens: 7, totalTokens: 132 },
     });
@@ -194,7 +195,8 @@ describe('AnthropicProvider.chat', () => {
   it.each([
     ['end_turn', 'stop'],
     ['stop_sequence', 'stop'],
-    ['tool_use', 'stop'],
+    ['tool_use', 'tool_calls'],
+    ['pause_turn', 'stop'],
     ['max_tokens', 'length'],
     ['model_context_window_exceeded', 'length'],
     ['refusal', 'content_filter'],

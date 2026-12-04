@@ -134,13 +134,23 @@ describe('metric label cardinality', () => {
       await chat({ model, stream: true, messages: [{ role: 'user', content: 'x' }] });
     }
     const labels = await labelValues(gateway.metrics);
-    // `none`, plus the configured upstream models of gateway_circuit_state.
-    const configured = gateway.deps.config.models.flatMap((m) => m.targets.map((t) => t.model));
+    // `none`, plus the configured upstream models of gateway_circuit_state and the configured
+    // aliases of the pre-initialised gateway_tool_calls_total.
+    const configured = gateway.deps.config.models.flatMap((m) => [
+      m.alias,
+      ...m.targets.map((t) => t.model),
+    ]);
     expect([...(labels.get('model') ?? [])].sort()).toEqual(
       [...new Set(['none', ...configured])].sort(),
     );
     const exposition = await gateway.metrics.render();
-    for (const model of names) expect(exposition).not.toContain(model);
+    for (const model of names.filter((name) => !configured.includes(name))) {
+      expect(exposition).not.toContain(model);
+    }
+    // `hidden` is configured but not allowed for this tenant: it appears only at 0, pre-initialised.
+    expect(
+      await metricValue(gateway.metrics, 'gateway_chat_requests_total', { model: 'hidden' }),
+    ).toBeUndefined();
   });
 
   it('labels tenants only after authentication, so tenant values are the configured ids', async () => {

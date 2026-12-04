@@ -1,11 +1,17 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { GatewayDeps } from '../container.js';
-import { makeUsage, type ChatChunk, type Tenant, type Usage } from '../domain/index.js';
+import {
+  makeUsage,
+  type ChatChunk,
+  type ChatRequest,
+  type Tenant,
+  type Usage,
+} from '../domain/index.js';
 import { GatewayError } from '../errors.js';
 import type { QuotaReservation } from '../limits/index.js';
 import type { PipelineContext } from '../pipeline/index.js';
-import { TokenCounter, estimatePromptTokens, estimateTokens } from '../providers/index.js';
+import { CompletionCounter, estimatePromptTokens, estimateTokens } from '../providers/index.js';
 import type { RouteMetadata } from '../routing/index.js';
 import { ClientDisconnectedError, toGatewayError } from './error-handler.js';
 import {
@@ -15,6 +21,7 @@ import {
   toChatCompletion,
   toChatRequest,
   toChunk,
+  toWireToolCallDelta,
   type ChatCompletionRequest,
   type CompletionIdentity,
 } from './openai-format.js';
@@ -57,14 +64,16 @@ function authorizeModel(deps: GatewayDeps, tenant: Tenant, alias: string): void 
  * tokens of the request (templates expanded from config) plus `max_tokens`, or the configured
  * default reservation when the client sets none.
  */
-function estimateRequestTokens(deps: GatewayDeps, body: ChatCompletionRequest): number {
-  let prompt = 0;
-  if (body.messages) {
-    prompt = estimatePromptTokens(body.messages);
-  } else if (body.template) {
+function estimateRequestTokens(
+  deps: GatewayDeps,
+  body: ChatCompletionRequest,
+  request: ChatRequest,
+): number {
+  let prompt = estimatePromptTokens(request.messages, request.tools);
+  if (body.template) {
     const { id, variables } = body.template;
     const messages = deps.config.templates.find((t) => t.id === id)?.messages ?? [];
-    prompt =
+    prompt +=
       estimatePromptTokens(messages) +
       Object.values(variables).reduce((sum, value) => sum + estimateTokens(value), 0);
   }
@@ -137,7 +146,7 @@ interface QuotaAccount {
    * Estimated tokens of the completion content the upstream has produced so far (streaming),
    * counted incrementally so that the streamed text itself is never retained.
    */
-  streamed: TokenCounter;
+  streamed: CompletionCounter;
   /** Usage reported by the upstream's final stream chunk, once it has arrived. */
   upstreamUsage?: Usage;
   settled: boolean;
@@ -180,7 +189,7 @@ export function chatCompletionsRoute(deps: GatewayDeps) {
         quota: {
           upstreamCalled: false,
           promptTokens: 0,
-          streamed: new TokenCounter(),
+          streamed: new CompletionCounter(),
           settled: false,
         },
         streaming: false,
@@ -213,9 +222,9 @@ async function handle(exchange: Exchange): Promise<unknown> {
   const alias = body.model;
   authorizeModel(deps, tenant, alias);
   ctx.model = labels.model = alias;
-  await enforceLimits(exchange, estimateRequestTokens(deps, body));
-
   const { request: chatRequest, template } = toChatRequest(body);
+  await enforceLimits(exchange, estimateRequestTokens(deps, body, chatRequest));
+
   const pipelineCtx: PipelineContext = {
     tenant,
     requestId: request.id,
@@ -223,7 +232,7 @@ async function handle(exchange: Exchange): Promise<unknown> {
     ...(template ? { template } : {}),
   };
   const prepared = await deps.pipeline.processRequest(chatRequest, pipelineCtx);
-  exchange.quota.promptTokens = estimatePromptTokens(prepared.messages);
+  exchange.quota.promptTokens = estimatePromptTokens(prepared.messages, prepared.tools);
   exchange.quota.upstreamCalled = true;
   const callCtx = { signal: abortOnDisconnect(request, reply), requestId: request.id };
   const identity: CompletionIdentity = {
@@ -262,6 +271,7 @@ async function handle(exchange: Exchange): Promise<unknown> {
   ctx.upstreamModel = routed.upstreamModel;
   // Recorded before the output stage: a response blocked by the output filter was still billed.
   recordUsage(exchange, routed.result.usage);
+  recordToolCalls(exchange, routed.result.toolCalls?.length ?? 0);
   const response = await deps.pipeline.processResponse(routed.result, pipelineCtx);
   ctx.finishReason = response.finishReason;
   deps.metrics.countChatRequest({ ...labels, outcome: 'success' });
@@ -272,6 +282,14 @@ function recordUsage({ deps, ctx, labels }: Exchange, usage: Usage, estimated = 
   ctx.usage = usage;
   if (estimated) ctx.usageEstimated = true;
   deps.metrics.countTokens(labels, usage);
+}
+
+/** Tool calls the upstream generated, counted before the output pipeline like tokens. */
+function recordToolCalls({ deps, ctx, labels }: Exchange, count: number): void {
+  ctx.toolCalls = (ctx.toolCalls ?? 0) + count;
+  if (count > 0) {
+    deps.metrics.countToolCalls({ model: labels.model, provider: labels.provider }, count);
+  }
 }
 
 /**
@@ -305,12 +323,25 @@ async function settleQuota(exchange: Exchange, clientGone: boolean): Promise<voi
  * everything the upstream generated, including text the output filter held back or blocked.
  */
 async function* meterUpstream(
-  { quota }: Exchange,
+  exchange: Exchange,
   chunks: AsyncIterable<ChatChunk>,
 ): AsyncGenerator<ChatChunk> {
+  const { quota } = exchange;
   for await (const chunk of chunks) {
-    if (chunk.type === 'delta') quota.streamed.add(chunk.content);
-    else quota.upstreamUsage = chunk.usage;
+    switch (chunk.type) {
+      case 'delta':
+        quota.streamed.addText(chunk.content);
+        break;
+      case 'tool_call_delta': {
+        const before = quota.streamed.toolCalls;
+        quota.streamed.addToolCall(chunk);
+        recordToolCalls(exchange, quota.streamed.toolCalls - before);
+        break;
+      }
+      case 'done':
+        quota.upstreamUsage = chunk.usage;
+        break;
+    }
     yield chunk;
   }
 }
@@ -340,8 +371,8 @@ async function* streamEvents(
       // OpenAI sends the role once, in the first chunk.
       const role = first ? ({ role: 'assistant' } as const) : {};
       first = false;
-      if (chunk.type === 'delta') {
-        if (!state.firstContentSent && chunk.content.length > 0) {
+      if (chunk.type !== 'done') {
+        if (!state.firstContentSent && (chunk.type === 'tool_call_delta' || chunk.content)) {
           // After the output pipeline: includes the content filter's hold-back.
           state.firstContentSent = true;
           deps.metrics.observeTimeToFirstToken(
@@ -349,7 +380,11 @@ async function* streamEvents(
             (deps.clock.now() - ctx.startedAt) / 1000,
           );
         }
-        yield sseEvent(toChunk(identity, { ...role, content: chunk.content }));
+        const delta =
+          chunk.type === 'delta'
+            ? { ...role, content: chunk.content }
+            : { ...role, tool_calls: [toWireToolCallDelta(chunk)] };
+        yield sseEvent(toChunk(identity, delta));
         continue;
       }
       ctx.finishReason = chunk.finishReason;

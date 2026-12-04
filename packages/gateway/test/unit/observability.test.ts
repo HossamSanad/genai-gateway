@@ -14,6 +14,7 @@ describe('PromMetrics', () => {
         'gateway_chat_requests_total',
         'gateway_chat_time_to_first_token_seconds',
         'gateway_tokens_total',
+        'gateway_tool_calls_total',
         'gateway_upstream_attempts_total',
         'gateway_circuit_state',
         'gateway_rate_limited_total',
@@ -42,6 +43,7 @@ describe('PromMetrics', () => {
     m.countContentFilter({ rule: 'r', action: 'block', stage: 'input' });
     m.countPiiMasked({ entity: 'EMAIL' }, 2);
     m.countPiiMasked({ entity: 'IBAN' });
+    m.countToolCalls({ model: 'default', provider: 'mock' }, 3);
 
     expect(await metricValue(m, 'gateway_http_requests_total', { status: '200' })).toBe(1);
     expect(await metricValue(m, 'gateway_chat_requests_total', { outcome: 'success' })).toBe(1);
@@ -53,6 +55,7 @@ describe('PromMetrics', () => {
     expect(await metricValue(m, 'gateway_content_filter_total', { rule: 'r' })).toBe(1);
     expect(await metricValue(m, 'gateway_pii_masked_total', { entity: 'EMAIL' })).toBe(2);
     expect(await metricValue(m, 'gateway_pii_masked_total', { entity: 'IBAN' })).toBe(1);
+    expect(await metricValue(m, 'gateway_tool_calls_total', { model: 'default' })).toBe(3);
 
     const text = await m.render();
     expect(m.contentType).toContain('text/plain');

@@ -1,12 +1,12 @@
 import type { TemplateConfig } from '../config/index.js';
-import type { ChatMessage, ChatRequest } from '../domain/index.js';
+import type { ChatRequest } from '../domain/index.js';
 import { GatewayError } from '../errors.js';
 import type { PipelineContext, PipelineModule } from './pipeline.js';
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
 interface CompiledTemplate {
-  messages: readonly ChatMessage[];
+  messages: TemplateConfig['messages'];
   variables: ReadonlySet<string>;
 }
 

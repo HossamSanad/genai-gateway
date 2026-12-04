@@ -185,6 +185,16 @@ export function knownSeries(config: GatewayConfig): KnownSeries {
       stages: stages[rule.applyTo],
     })),
     piiEntities: ['email', 'phone', 'iban', 'card'],
+    modelProviders: [
+      ...new Map(
+        config.models.flatMap((model) =>
+          model.targets.map(
+            ({ provider }) =>
+              [`${model.alias}\0${provider}`, { model: model.alias, provider }] as const,
+          ),
+        ),
+      ).values(),
+    ],
     limitsStoreOps: config.limits.store === 'redis' ? LIMITS_STORE_OPS : [],
   };
 }

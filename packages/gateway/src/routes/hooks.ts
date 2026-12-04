@@ -60,6 +60,7 @@ function spanAttributes(request: FastifyRequest, ctx: RequestContext, status: nu
           'gen_ai.usage.output_tokens': ctx.usage?.completionTokens,
           'gen_ai.response.finish_reasons':
             ctx.finishReason === undefined ? undefined : [ctx.finishReason],
+          'gateway.response.tool_calls': ctx.toolCalls,
           'gateway.usage.estimated': ctx.usageEstimated,
         }),
   };
@@ -113,6 +114,7 @@ export function registerLifecycleHooks(app: FastifyInstance, deps: GatewayDeps):
         promptTokens: ctx.usage?.promptTokens,
         completionTokens: ctx.usage?.completionTokens,
         usageEstimated: ctx.usageEstimated,
+        toolCalls: ctx.toolCalls,
         traceId: ctx.span.traceId,
       },
       'request completed',

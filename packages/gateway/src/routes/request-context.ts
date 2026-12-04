@@ -17,6 +17,8 @@ export interface RequestContext {
   /** True when `usage` is the gateway's estimate because the provider's report never arrived. */
   usageEstimated?: boolean;
   finishReason?: FinishReason;
+  /** Tool calls the upstream generated (a count only; names and arguments are client data). */
+  toolCalls?: number;
   /** The error the request failed with, also when it failed after a stream had started. */
   error?: GatewayError;
   /**
