@@ -598,7 +598,8 @@ SIGINT ([ADR 0015](adr/0015-two-step-shutdown.md)):
    process exits 0. If the drain and the closing do not finish within the grace period, it logs
    the number of requests still in flight and exits 1; streams still open are cut.
 
-A second signal exits 1 immediately. `inFlight` in the shutdown log lines counts API requests
+A second signal exits 1 immediately; a repeat within 500 ms of the first is ignored as a
+duplicate (under `npm start`, a terminal's Ctrl-C reaches the gateway twice). `inFlight` in the shutdown log lines counts API requests
 (probes and scrapes excluded), the same set as `http_requests_in_flight`.
 
 ## Observability (`src/observability`)

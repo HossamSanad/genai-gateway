@@ -74,6 +74,13 @@ export interface GracefulShutdownOptions {
 }
 
 /**
+ * Repeats of the stop signal within this window are the same request, not an order to force
+ * the exit: a terminal's Ctrl-C reaches every process in the foreground group, so under `npm start`
+ * the gateway gets SIGINT from the terminal and again, a millisecond later, forwarded by npm.
+ */
+export const DUPLICATE_SIGNAL_WINDOW_MS = 500;
+
+/**
  * The two-step shutdown run on SIGTERM or SIGINT:
  *
  * 1. Readiness turns 503 at once, while the listener keeps accepting and serving for `delayMs`:
@@ -84,24 +91,29 @@ export interface GracefulShutdownOptions {
  *    admin listener closes, then the dependencies, and the process exits 0. If that takes longer
  *    than `graceMs`, it exits 1.
  *
- * A second signal exits 1 immediately.
+ * A second signal exits 1 immediately (unless it is a duplicate, see
+ * `DUPLICATE_SIGNAL_WINDOW_MS`).
  */
 export class GracefulShutdown {
-  private started = false;
+  private startedAt: number | undefined;
   private exited = false;
 
   constructor(private readonly options: GracefulShutdownOptions) {}
 
   /** Handles a stop signal. Resolves when the sequence it started has ended (for tests). */
   onSignal(signal: string): Promise<void> {
-    const { logger } = this.options;
-    if (this.started) {
-      logger.warn({ signal }, 'second stop signal; exiting without completing the drain');
-      this.exit(1);
+    const { logger, clock } = this.options;
+    if (this.startedAt === undefined) {
+      this.startedAt = clock.now();
+      return this.run(signal);
+    }
+    if (clock.now() - this.startedAt < DUPLICATE_SIGNAL_WINDOW_MS) {
+      logger.debug({ signal }, 'repeated stop signal ignored');
       return Promise.resolve();
     }
-    this.started = true;
-    return this.run(signal);
+    logger.warn({ signal }, 'second stop signal; exiting without completing the drain');
+    this.exit(1);
+    return Promise.resolve();
   }
 
   private async run(signal: string): Promise<void> {

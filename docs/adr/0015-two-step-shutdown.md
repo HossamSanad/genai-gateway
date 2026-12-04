@@ -28,7 +28,8 @@ finished still ended in the grace timer and exit code 1
    with `503 shutting_down` (error envelope, `x-request-id`). When nothing is left, the admin
    listener closes, then Redis and the trace exporter, and the process exits 0. If that takes
    longer than `server.shutdownGraceMs`, it exits 1 and logs how many requests were in flight.
-3. A second signal exits 1 immediately.
+3. A second signal exits 1 immediately. Repeats within 500 ms count as the same signal: a
+   terminal's Ctrl-C reaches both `npm` and the gateway, and `npm` forwards it once more.
 
 The Kubernetes manifests budget `preStop` sleep 5 s + `shutdownDelayMs` 5 s +
 `shutdownGraceMs` 40 s inside `terminationGracePeriodSeconds` 60 s (comment in

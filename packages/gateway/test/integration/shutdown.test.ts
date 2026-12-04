@@ -6,7 +6,7 @@ import { buildAdminApp } from '../../src/app.js';
 import type { ChatChunk, ChatRequest, ChatResponse } from '../../src/domain/index.js';
 import { ProviderRegistry, type CallContext, type Provider } from '../../src/providers/index.js';
 import { ModelRouter } from '../../src/routing/index.js';
-import { GracefulShutdown } from '../../src/shutdown.js';
+import { DUPLICATE_SIGNAL_WINDOW_MS, GracefulShutdown } from '../../src/shutdown.js';
 import {
   DEMO_KEY,
   createTestGateway,
@@ -291,6 +291,7 @@ describe('graceful shutdown', () => {
   it('exits 1 immediately on a second signal', async () => {
     const { gateway, shutdown, exits } = await start();
     const first = shutdown.onSignal('SIGTERM');
+    gateway.clock.advance(DUPLICATE_SIGNAL_WINDOW_MS);
     await shutdown.onSignal('SIGINT');
     expect(exits).toEqual([1]);
     gateway.clock.advance(DELAY_MS);
@@ -298,6 +299,19 @@ describe('graceful shutdown', () => {
     // The interrupted sequence neither drains nor exits a second time.
     expect(exits).toEqual([1]);
     expect(gateway.deps.lifecycle.draining).toBe(false);
+  });
+
+  it('treats a repeat of the signal within the duplicate window as the same request', async () => {
+    // Ctrl-C under `npm start`: SIGINT from the terminal, then the same signal forwarded by npm.
+    const { gateway, shutdown, exits } = await start();
+    const done = shutdown.onSignal('SIGINT');
+    gateway.clock.advance(DUPLICATE_SIGNAL_WINDOW_MS - 1);
+    await shutdown.onSignal('SIGINT');
+    expect(exits).toEqual([]);
+    gateway.clock.advance(DELAY_MS);
+    await done;
+    expect(exits).toEqual([0]);
+    expect(gateway.logs.map((l) => l.msg)).toContain('repeated stop signal ignored');
   });
 
   it('does not count probes and scrapes as requests in flight', async () => {

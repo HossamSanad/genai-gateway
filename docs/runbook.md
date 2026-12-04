@@ -472,7 +472,8 @@ On SIGTERM or SIGINT the gateway shuts down in two steps
    `grace period elapsed; exiting with requests in flight` with the count and exits 1; streams
    still running are cut without an SSE error event.
 
-A second signal exits immediately with code 1.
+A second signal exits immediately with code 1. Repeats within 500 ms of the first are ignored:
+under `npm start`, one Ctrl-C reaches the gateway twice (from the terminal and forwarded by npm).
 
 **Choosing the numbers.** `shutdownDelayMs` must cover the time between SIGTERM and the moment
 the load balancer stops sending new requests:

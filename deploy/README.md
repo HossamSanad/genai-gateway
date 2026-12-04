@@ -24,7 +24,8 @@ deploy/scripts/smoke-test.sh genai-gateway   # what CI runs
 - The config is read from `/etc/genai-gateway/gateway.config.yaml` (`GATEWAY_CONFIG`).
 - `node` is PID 1 and handles SIGTERM itself: readiness turns `shutting_down` while the listener
   keeps serving for `server.shutdownDelayMs`, then in-flight requests and streams drain for up to
-  `server.shutdownGraceMs`, and the process exits 0. A second signal exits at once.
+  `server.shutdownGraceMs`, and the process exits 0. A second signal (more than 0.5 s
+  after the first) exits at once.
 - `GIT_COMMIT` and `VERSION` build args end up in `gateway_build_info{revision,version}`.
 - The Docker `HEALTHCHECK` probes `/readyz` on `HEALTHCHECK_URL` (default
   `http://127.0.0.1:8080/readyz`; set it to the admin port when `server.adminPort` is used).
