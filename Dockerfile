@@ -77,7 +77,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     fi
 
 # --- runtime ---------------------------------------------------------------------------------------
-FROM gcr.io/distroless/nodejs22-debian13:nonroot@sha256:c73ddeb03e1dc2d579aa111c83d6699c6b8b487e35c0c631d4a3a20229fc25ee AS runtime
+FROM gcr.io/distroless/nodejs22-debian13:nonroot@sha256:df9874dc88ade797f8d64afe03815591fc71eb3d8d4a86bf2bda04275b21dab1 AS runtime
 
 ARG GIT_COMMIT=""
 ARG VERSION=""
