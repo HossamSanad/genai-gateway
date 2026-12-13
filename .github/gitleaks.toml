@@ -17,3 +17,9 @@ description = "Documented local-only demo keys"
 regexes = [
   '''gk_(demo|limited)_local_development_only''',
 ]
+
+[[allowlists]]
+description = "Fake upstream API key used only by unit tests against the in-process fake upstream"
+regexes = [
+  '''sk-test-0123456789abcdef''',
+]
