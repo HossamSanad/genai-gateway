@@ -28,7 +28,7 @@
 # the wrong architecture.
 
 # Images are written out in FROM lines (not ARGs) so Dependabot can see and bump them.
-FROM --platform=$BUILDPLATFORM node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS node-build
+FROM --platform=$BUILDPLATFORM node:22.24.0-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS node-build
 
 # --- manifests: every workspace's package.json and nothing else ------------------------------------
 # `npm ci` needs every workspace listed in the lockfile to be present, so all manifests are copied
